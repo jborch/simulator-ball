@@ -5,9 +5,10 @@
 // beltRunning, ...).
 import { inspectMover, moverById } from './assembly';
 import type { LineConfig, MoverProfile } from './config';
-import { createAlarms, stepAlarms } from './alarms';
+import { createAlarms } from './alarms';
 import { createCartridgeCell, stepCartridgeCell } from './cartridges';
 import { createFeeder, nextFailure, stepFeeder } from './devices';
+import { stepRepairs } from './repairs';
 import { createTrayLine, stepTray, stepTrayLine } from './trays';
 import { type RngState, normal, random, uniform } from './rng';
 import { createRobot, stepRobot, toolClear } from './robot';
@@ -129,6 +130,7 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
 
   moveMovers(p, cfg, L, dt);
   stepIncidents(p, cfg, dt);
+  stepRepairs(p, cfg, rng, dt);
   if (p.estop) return;
   p.stations.forEach((ps, i) => {
     stepReader(p, rng, ps, dt);
@@ -138,7 +140,6 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
     ps.robots.forEach((r, k) => stepRobot(p, cfg, rng, def, def.robots![k], r, dt));
   });
   p.feeders.forEach((f, i) => stepFeeder(p, f, cfg.feeders[i], cfg, rng, dt));
-  stepAlarms(p, cfg, dt);
   stepOrienter(p, cfg, rng, dt);
   stepDistribution(p, cfg, dt);
   stepDial(p, cfg, rng, dt);

@@ -80,7 +80,7 @@ export class LineHost {
       sceneSeed,
       shift: options.scene?.shift,
       lighting: options.scene?.lighting ?? 'shift',
-      utcOffsetMin: -new Date().getTimezoneOffset(),
+      localOffsetMs: -new Date().getTimezoneOffset() * 60_000,
     });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
@@ -95,8 +95,7 @@ export class LineHost {
     this.timers.push(
       setInterval(() => this.step(performance.now()), this.opts.stepMs),
       setInterval(() => {
-        // Summer time starts and ends while the server runs.
-        this.sim.state.scene.utcOffsetMin = -new Date().getTimezoneOffset();
+        this.syncClock();
         void this.reporter?.tick();
         const status = this.reportingStatus();
         this.logProblem(status);
@@ -109,6 +108,17 @@ export class LineHost {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     this.reporter?.stop();
+  }
+
+  /**
+   * Keeps the hall's clock on local time: the sim falls behind when the host stalls or the computer
+   * sleeps, and summer time starts and ends. Small differences are left, so the clock never goes back
+   * over a change of shift. Public for tests.
+   */
+  syncClock(now = new Date()): void {
+    const { epochMs, plant, scene } = this.sim.state;
+    const offset = now.getTime() - now.getTimezoneOffset() * 60_000 - (epochMs + plant.t * 1000);
+    if (Math.abs(offset - scene.localOffsetMs) > 2000) scene.localOffsetMs = offset;
   }
 
   /** Advances to `now` (ms, performance clock) and streams what happened. Public for tests. */

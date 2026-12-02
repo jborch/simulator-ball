@@ -18,8 +18,8 @@ export interface SimOptions {
   lighting?: SceneState['lightingMode'];
   /** Default: by the clock. */
   shift?: SceneState['shiftMode'];
-  /** Local time of the hall, minutes ahead of UTC. */
-  utcOffsetMin?: number;
+  /** The hall's local clock, ms ahead of UTC. */
+  localOffsetMs?: number;
 }
 
 /** Headless line: plant + PLC + MES, stepped in fixed increments. Pure; no timers or DOM. */
@@ -37,11 +37,11 @@ export class Simulation {
     const sceneSeed = (opts.sceneSeed ?? opts.seed ?? 1) >>> 0;
     const shiftMode = opts.shift ?? 'clock';
     const lightingMode = opts.lighting ?? 'day';
-    const utcOffsetMin = opts.utcOffsetMin ?? 0;
-    const shift = shiftMode === 'clock' ? shiftAt(epochMs, utcOffsetMin) : shiftMode;
+    const localOffsetMs = opts.localOffsetMs ?? 0;
+    const shift = shiftMode === 'clock' ? shiftAt(epochMs + localOffsetMs) : shiftMode;
     this.state = {
       epochMs,
-      scene: { seed: sceneSeed, lighting: lightingMode === 'shift' ? shift : lightingMode, lightingMode, shift, shiftMode, utcOffsetMin },
+      scene: { seed: sceneSeed, lighting: lightingMode === 'shift' ? shift : lightingMode, lightingMode, shift, shiftMode, localOffsetMs },
       // From the sim seed: what the operators do decides how long stops last.
       people: createPeople(opts.seed ?? 1, shift),
       rng,

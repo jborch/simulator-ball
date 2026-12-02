@@ -2,7 +2,7 @@
 import type { LineConfig } from './config';
 import type { Frame, RobotFrame, StationFrame } from './protocol';
 import { tubSize } from './cartridges';
-import type { CartridgeCell, Dial, Orienter, PlantStation, Robot, SimState } from './types';
+import type { CartridgeCell, Dial, Orienter, PlantState, PlantStation, Robot, SimState } from './types';
 
 /**
  * Positions go out to 0.1 mm and speeds to 1 mm/s: far finer than anyone can see, and it keeps
@@ -58,6 +58,13 @@ function cartridgeFrame(cfg: LineConfig, c: CartridgeCell): Frame['cartridges'] 
   };
 }
 
+/** Work left on the robot an operator is repairing, else on the one that needs most. */
+function stationFault(cfg: LineConfig, p: PlantState, i: number): number {
+  const { robots } = p.stations[i];
+  const k = robots.findIndex((r, n) => r.fault > 0 && p.attended.includes(cfg.stations[i].robots![n].id));
+  return k >= 0 ? robots[k].fault : Math.max(0, ...robots.map((r) => r.fault));
+}
+
 export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   const { plant, plc, mes } = s;
   const stations: StationFrame[] = plc.stations.map((st, i) => {
@@ -69,7 +76,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       moverId: st.moverId,
       progress: cameraProgress(cfg, ps, i),
       robots: ps.robots.map(robotFrame),
-      fault: Math.max(0, ...ps.robots.map((r) => r.fault)),
+      fault: stationFault(cfg, plant, i),
       laser: ps.laser !== null,
       scrap: plant.scrap[st.id] ?? 0,
     };

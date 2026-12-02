@@ -61,12 +61,12 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
   plant.estop = plc.machine === 'Aborted' || plc.interrupted;
   scanMachine(s, cfg);
   scanFaults(s, cfg, dt);
+  scanAlarms(s, cfg);
   if (plant.estop) return;
   scanSublines(s, cfg);
   scanDial(s, cfg);
   scanCartridgeCell(s, cfg);
   scanTrays(s, cfg);
-  scanAlarms(s, cfg);
 
   const canStart = plc.machine === 'Starting' || plc.machine === 'Execute' || plc.machine === 'Completing';
   cfg.stations.forEach((def, i) => {

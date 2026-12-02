@@ -5,7 +5,7 @@
 // falling into bins) happen here, at grip and release.
 import { moverById, placeOnMover } from './assembly';
 import type { LineConfig, RobotDef, StationDef } from './config';
-import { nextFailure, repairTime } from './devices';
+import { repairTime } from './devices';
 import { dialPick, takeFromDial } from './dial';
 import { colletAtPick } from './cartridges';
 import { seatedTip, trayPocket } from './layout';
@@ -214,16 +214,10 @@ function timer(robot: Robot, seconds: number, dt: number): boolean {
 
 /** Advances a station robot one plant step. */
 export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, rdef: RobotDef, robot: Robot, dt: number): void {
-  // A fault freezes the robot until an operator has come and repaired it.
+  // A fault freezes the robot until an operator has come and repaired it (repairs.ts).
   if (robot.fault > 0) {
     robot.phase = 'fault';
     robot.va = robot.vr = robot.vz = 0;
-    if (p.attended.includes(rdef.id)) robot.fault -= dt;
-    if (robot.fault <= 0) {
-      robot.fault = 0;
-      robot.faultKind = 'axis';
-      robot.nextFault = nextFailure(rng, cfg.faults.robotMtbf);
-    }
     return;
   }
   if (cfg.faults.enabled && robot.job !== null) {

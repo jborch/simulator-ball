@@ -62,7 +62,7 @@ export interface StationFrame {
   robots: RobotFrame[];
   /** The station's laser marker is firing. */
   laser: boolean;
-  /** Seconds of repair work left on the station's worst robot fault, or 0. */
+  /** Seconds of repair work left on the robot being repaired, else on the station's worst fault, or 0. */
   fault: number;
   scrap: number;
 }

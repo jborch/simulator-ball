@@ -175,7 +175,10 @@ export class PeopleView {
 
   update(sample: Sample, dt: number): void {
     const { a, b, alpha } = sample;
-    for (const p of b.people) {
+    // Anyone in either frame: people come and go behind the shut door, which is shut in the first
+    // frame when they come and in the last when they go, but not all the way in between.
+    const here = [...b.people, ...a.people.filter((p) => !b.people.some((q) => q.id === p.id))];
+    for (const p of here) {
       let op = this.operators.get(p.id);
       const fresh = !op?.group.visible;
       if (!op) {
@@ -189,8 +192,7 @@ export class PeopleView {
       const before = a.people.find((q) => q.id === p.id);
       op.update(before ? between(before, p, alpha) : p, sample.t, fresh ? null : dt);
     }
-    const here = new Set(b.people.map((p) => p.id));
-    for (const [id, op] of this.operators) if (!here.has(id)) op.group.visible = false;
+    for (const [id, op] of this.operators) if (!here.some((p) => p.id === id)) op.group.visible = false;
   }
 }
 

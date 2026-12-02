@@ -4,22 +4,27 @@ import { LINE } from './config';
 import { AIRLOCK, CHAIRS, DOOR, SIT } from './floor';
 import { type PeopleState, calls, createPeople, crew, shiftAt, stepPeople } from './people';
 import { createPlant } from './plant';
+import { stepRepairs } from './repairs';
 import { Simulation } from './simulation';
+import { random } from './rng';
+import { steadyConfig } from './testing';
 import type { Shift } from './types';
 
 const DT = LINE.plcScan;
 
-/** People in a hall whose line stands still, so only the test raises calls. */
+/** People in a hall whose line stands still, so only the test raises calls. Their repairs are the plant's. */
 function hall(shift: Shift = 'day', seed = 3) {
   const plant = createPlant(LINE, { seed: 1 });
   const s = createPeople(seed, shift);
   const seen: { closest: number; travelled: number } = { closest: Infinity, travelled: 0 };
   let current = shift;
+  const rng = { seed: 1 };
   const run = (seconds: number, each?: (s: PeopleState) => void) => {
     for (let t = 0; t < seconds; t += DT) {
       const before = new Map(s.list.map((p) => [p.id, { ...p }]));
       const shut = s.door === 0;
       stepPeople(s, plant, LINE, current, DT);
+      stepRepairs(plant, LINE, rng, DT);
       check(s, before, shut, seen);
       each?.(s);
     }
@@ -53,9 +58,8 @@ const ids = (s: PeopleState) => s.list.map((p) => p.id).sort();
 
 describe('shifts', () => {
   test('go by the local clock', () => {
-    const at = (h: number, offset = 0) => shiftAt(Date.UTC(2026, 11, 2, h), offset);
+    const at = (h: number) => shiftAt(Date.UTC(2026, 11, 2, h));
     expect([5, 6, 13, 14, 21, 22, 0].map((h) => at(h))).toEqual(['night', 'day', 'day', 'evening', 'evening', 'night', 'night']);
-    expect(at(5, 60)).toBe('day');
   });
 
   test('the next crew takes over and the old one goes home through the airlock', () => {
@@ -116,6 +120,7 @@ describe('operators', () => {
     const i = LINE.stations.findIndex((d) => d.robots?.length);
     h.plant.stations[i].robots[0].fault = 60;
     h.run(25);
+    expect(h.plant.stations[i].robots[0].fault).toBeLessThan(58);
     const at = calls(h.plant, LINE)[0];
     const there = h.s.list.filter((p) => p.working);
     expect(there).toHaveLength(1);
@@ -167,14 +172,12 @@ describe('operators', () => {
     expect(near / moments).toBeLessThan(0.0005);
   });
 
-  /** Runs the hall, working off `left` as the plant would, until it is done. Returns how long it took. */
-  const clear = (h: ReturnType<typeof hall>, id: string, get: () => number, set: (v: number) => void): number => {
+  /** Runs the hall until a stop is cleared. Returns how long it took. */
+  const clear = (h: ReturnType<typeof hall>, left: () => number): number => {
     let t = 0;
-    while (get() > 0) {
-      if (t > 300) throw new Error(`${id} never cleared`);
+    for (; left() > 0; t += DT) {
+      if (t > 300) throw new Error('never cleared');
       h.run(DT);
-      if (h.plant.attended.includes(id)) set(Math.max(0, get() - DT));
-      t += DT;
     }
     return t;
   };
@@ -186,7 +189,7 @@ describe('operators', () => {
       h.run(1);
       const f = h.plant.feeders.find((x) => x.id === feeder)!;
       f.jam = 20;
-      return clear(h, feeder, () => f.jam, (v) => (f.jam = v));
+      return clear(h, () => f.jam);
     };
     // The infeed is by the chairs; the housings are at the far end on the other side of the line.
     expect(time('bodies')).toBeGreaterThan(20 + 3);
@@ -205,22 +208,22 @@ describe('operators', () => {
     h.run(30);
     expect([...p.attended].sort()).toEqual(['bodies', 'housings']);
     expect(c.jam).toBe(5);
+    expect(a.jam).toBeLessThan(20);
     b.jam = 0;
-    h.run(25);
-    expect([...p.attended].sort()).toEqual(['bases', 'bodies']);
+    a.jam = 40;
+    clear(h, () => c.jam);
+    expect(p.attended).toContain('bodies');
   });
 
   test('one operator clears two robots of a station one after the other', () => {
     const h = hall();
     const i = LINE.stations.findIndex((d) => (d.robots?.length ?? 0) > 1);
     const rs = h.plant.stations[i].robots;
-    const ids = LINE.stations[i].robots!.map((r) => r.id);
     rs[0].fault = rs[1].fault = 10;
     let both = 0;
     for (let t = 0; t < 60; t += DT) {
       h.run(DT);
       if (h.plant.attended.length > 1) both++;
-      rs.forEach((r, k) => h.plant.attended.includes(ids[k]) && (r.fault = Math.max(0, r.fault - DT)));
     }
     expect(both).toBe(0);
     expect(rs.map((r) => r.fault).slice(0, 2)).toEqual([0, 0]);
@@ -240,21 +243,81 @@ describe('operators', () => {
       if (n % 2500 === 0) st[(n / 2500) % st.length].r.fault ||= 35;
       if (n % 6100 === 0) feeders[(n / 6100) % feeders.length].jam ||= 25;
       if (n % 4700 === 0) h.shift(order[(n / 4700) % 3]);
-      const work = (id: string, left: number, set: (v: number) => void) => {
-        if (left <= 0) return;
-        since.set(id, since.get(id) ?? t);
-        if (!h.plant.attended.includes(id)) return;
-        set(Math.max(0, left - DT));
-        if (left > DT) return;
-        longest = Math.max(longest, t - since.get(id)!);
-        since.delete(id);
+      const watch = (id: string, left: number) => {
+        if (left > 0) since.set(id, since.get(id) ?? t);
+        else if (since.has(id)) {
+          longest = Math.max(longest, t - since.get(id)!);
+          since.delete(id);
+        }
       };
-      for (const { r, id } of st) work(id, r.fault, (v) => (r.fault = v));
-      for (const f of feeders) work(f.id, f.jam, (v) => (f.jam = v));
+      for (const { r, id } of st) watch(id, r.fault);
+      for (const f of feeders) watch(f.id, f.jam);
     });
     expect(longest).toBeGreaterThan(40);
     expect(longest).toBeLessThan(200);
     for (const from of since.values()) expect(t - from).toBeLessThan(200);
+  });
+
+  test("a call isn't left waiting for ever by new ones where the operators already are", () => {
+    const h = hall('night', 5);
+    h.s.nextRound = 1e9;
+    const p = h.plant;
+    const em11 = p.stations[LINE.stations.findIndex((d) => d.id === 'EM11')].robots;
+    em11[0].fault = 20;
+    p.alarms.dialJam = 20;
+    h.run(20);
+    p.alarms.destacker = 20;
+    // Both places always have something new.
+    const left = () => p.alarms.destacker;
+    let t = 0;
+    for (; left() > 0 && t < 300; t += DT) {
+      em11.forEach((r, k) => r.fault === 0 && !p.attended.includes(['EM11-BODY', 'EM11-SPRING'][k]) && (r.fault = 20));
+      for (const id of ['dialJam', 'labelRoll'] as const) if (p.alarms[id] === 0 && !p.attended.includes(id)) p.alarms[id] = 20;
+      h.run(DT);
+    }
+    expect(t).toBeLessThan(45 + 20 + 20 + 20);
+  });
+
+  test('nobody walks through anyone in the airlock, however the shifts change', () => {
+    let close = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      const h = hall('day', seed);
+      const rng = { seed };
+      for (let k = 0; k < 12; k++) {
+        if (random(rng) < 0.6) h.plant.feeders[Math.floor(random(rng) * 4)].jam = 5 + 50 * random(rng);
+        h.shift((['day', 'evening', 'night'] as const)[Math.floor(random(rng) * 3)]);
+        h.run(5 + 50 * random(rng), (s) => {
+          const inside = s.list.filter((p) => p.y > DOOR.wall);
+          for (const p of inside) for (const q of inside) if (q.id > p.id && Math.hypot(p.x - q.x, p.y - q.y) < 0.3) close++;
+        });
+      }
+    }
+    expect(close).toBe(0);
+  });
+
+  test('repairs go on during an E-stop and are reported; the robot stays still until Start', () => {
+    const s = new Simulation({ seed: 5, shift: 'day', cfg: steadyConfig() });
+    s.command({ type: 'start' });
+    s.advance(30);
+    s.command({ type: 'fault', target: 'EM60-DESTACKER' });
+    s.command({ type: 'abort' });
+    s.drainEvents();
+    s.advance(100);
+    expect(s.state.plc.machine).toBe('Aborted');
+    expect(s.state.plant.alarms.destacker).toBe(0);
+    expect(s.drainEvents().some((e) => e.kind === 'station' && e.code === 'destackerRefilled')).toBe(true);
+  });
+
+  test("a station shows the work left on the robot being repaired, not another one's", () => {
+    const s = new Simulation({ seed: 5, shift: 'day', cfg: steadyConfig() });
+    const i = LINE.stations.findIndex((d) => d.id === 'EM11');
+    const [body, spring] = s.state.plant.stations[i].robots;
+    body.fault = 15;
+    s.advance(0.1);
+    spring.fault = 80;
+    s.advance(15);
+    expect(s.state.plant.attended).toEqual(['EM11-BODY']);
+    expect(s.frame().stations[i].fault).toBe(body.fault);
   });
 
   test('the same seed on the same shift gives the same line, whatever the scene seed', () => {

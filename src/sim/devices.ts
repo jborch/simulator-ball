@@ -27,8 +27,6 @@ export function createFeeder(def: FeederDef): Feeder {
  * little further on blows it into the chute if the PLC has marked it for ejection.
  */
 export function stepFeeder(p: PlantState, f: Feeder, def: FeederDef, cfg: LineConfig, rng: RngState, dt: number): void {
-  // The operator at the bowl clears a jam whether or not the line is running.
-  if (f.jam > 0 && p.attended.includes(f.id)) f.jam = Math.max(0, f.jam - dt);
   if (!p.feedersOn) return;
   const inline = def.inline;
   for (let i = 0; i < f.items.length; i++) {

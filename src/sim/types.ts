@@ -595,8 +595,11 @@ export interface SceneState {
   /** The shift at work now, and whether it goes by the clock or is fixed. */
   shift: Shift;
   shiftMode: Shift | 'clock';
-  /** The hall's local time, minutes ahead of UTC (the host keeps it up to date). */
-  utcOffsetMin: number;
+  /**
+   * The hall's local clock, ms ahead of the sim's (`epochMs` + sim time, UTC): the time zone, plus
+   * any time the sim has skipped (e.g. the computer slept). The host keeps it up to date.
+   */
+  localOffsetMs: number;
 }
 
 export interface SimState {

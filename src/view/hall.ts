@@ -332,10 +332,7 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
         for (let j = 0; j < 12; j++) block(g, x, 2.68 + j * 0.039, 0.1, 1.1, 0.012, 0.03, dark);
       }
       if (i % 3 === 0) {
-        if (i === doorway) {
-          for (const s of [-1, 1]) block(g, x + s * (DOOR.width / 2 + 0.018), 1.13, 0.03, 0.036, 2.26, 0.19, dark);
-          block(g, x, DOOR.height + 0.02, 0.03, DOOR.width + 0.072, 0.04, 0.19, dark);
-        } else block(g, x, 1.13, 0.084, 1.32, 2.26, 0.075, dark);
+        if (i !== doorway) block(g, x, 1.13, 0.084, 1.32, 2.26, 0.075, dark);
         for (const sign of i === doorway ? [] : [-1, 1]) {
           const dx = x + sign * 0.319;
           block(g, dx, 1.113, 0.13, 0.627, 2.214, 0.038, door);
@@ -424,7 +421,7 @@ const matGlass = hall(0x3f5357, { metalness: 0.2, roughness: 0.08 });
  * lobby, which hides anyone in it once they are shut. It stays when the wall is cut away, so that
  * also holds from outside the hall.
  */
-class Airlock {
+export class Airlock {
   readonly group = new THREE.Group();
   private readonly leaves: { pivot: THREE.Group; sign: number }[] = [];
 
@@ -445,6 +442,14 @@ class Airlock {
     block(lobby, 0, 1.22, back - 0.03, 2 * w + 0.08, 2.44, 0.02, galleryWall);
     block(lobby, 0, 2.41, mid, 2 * w, 0.02, DOOR.depth, lobbyWall);
     block(lobby, 0, 2.43, mid, 2 * w + 0.04, 0.02, DOOR.depth, galleryWall);
+    // The door frame, and the front of the lobby round it (inside the wall, which hides it): closed
+    // all round the door also when the wall is cut away.
+    for (const s of [-1, 1]) {
+      block(lobby, s * (DOOR.width / 2 + 0.018), 1.13, 0.03, 0.036, 2.26, 0.19, dark);
+      block(lobby, s * (DOOR.width / 2 + w + 0.04) / 2, 1.22, -0.035, w + 0.04 - DOOR.width / 2, 2.44, 0.03, galleryWall);
+    }
+    block(lobby, 0, DOOR.height + 0.02, 0.03, DOOR.width + 0.072, 0.04, 0.19, dark);
+    block(lobby, 0, (DOOR.height + 2.44) / 2, -0.035, 2 * w + 0.08, 2.44 - DOOR.height, 0.03, galleryWall);
     // The inner door to the changing room, always shut, and a light over it.
     block(lobby, 0, 1.06, back + 0.015, 1.0, 2.12, 0.03, dark);
     block(lobby, 0, 1.05, back + 0.036, 0.92, 2.06, 0.02, door);
@@ -467,6 +472,8 @@ class Airlock {
         block(pivot, cx, 0.97, f * 0.036, 0.35, 0.024, 0.028, trim);
         block(pivot, cx, 0.21, f * 0.022, leafW - 0.012, 0.32, 0.006, trim);
       }
+      // A strip on one leaf covers the gap between them.
+      if (sign > 0) block(pivot, -leafW, DOOR.height / 2, -0.022, 0.04, DOOR.height - 0.012, 0.006, trim);
       batch(pivot);
       for (const o of pivot.children) o.castShadow = false;
       g.add(pivot);

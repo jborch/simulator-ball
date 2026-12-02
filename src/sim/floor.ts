@@ -25,8 +25,12 @@ export const AIRLOCK: readonly Spot[] = [
 export const SIT = { back: 0.42, drop: 0.36 } as const;
 /** Chairs in a row facing the line (+x). `x`, `y` is the middle of the seat. */
 export const CHAIRS: readonly Spot[] = [3.15, 4.05, 4.95].map((y) => ({ x: -6.7, y }));
-/** Where the next shift stands during the handover, in front of the chairs. */
-export const HANDOVER: readonly Spot[] = Array.from({ length: 9 }, (_, i) => ({ x: -4.6 + 0.8 * Math.floor(i / 3), y: 4.0 + 0.75 * (i % 3) }));
+/**
+ * Where the next shift stands during the handover, in front of the chairs. The first row is enough
+ * unless the shifts change in quick succession; the others are reached from the aisle, so they fill
+ * from the far end.
+ */
+export const HANDOVER: readonly Spot[] = Array.from({ length: 9 }, (_, i) => ({ x: -4.6 + 0.8 * Math.floor(i / 3), y: 4.0 + 0.75 * (i < 3 ? i : 2 - (i % 3)) }));
 
 /** Walkway from the airlock door to the line, ending at a corner of the aisle round it. */
 const SPINE: readonly Spot[] = [

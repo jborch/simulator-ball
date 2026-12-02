@@ -249,9 +249,9 @@ to see a handover now or to stay on one shift.
 
 **Stops last until someone has fixed them.** A fault, jam or alarm has an amount of work
 (10–80 s, `faults` in `src/sim/config.ts`), and it only goes down while an operator stands there
-working on it. So a stop lasts longer the further away the nearest free operator is, and longer
-still when they are all busy: calls are taken in the order they came, and each operator does one
-thing at a time. With fewer people at night, stops pile up more easily. The panel and the labels
+working on it (also during an E-stop). So a stop lasts longer the further away the nearest free operator is, and longer
+still when they are all busy: each operator does one thing at a time, then takes the next call at
+the same machine, unless another has waited more than 45 s. Otherwise the oldest call goes first. With fewer people at night, stops pile up more easily. The panel and the labels
 say *operator called* until someone is there, and then count down the work left.
 
 ## How it fits together
@@ -271,7 +271,7 @@ say *operator called* until someone is there, and then count down the work left.
 - **All state is plain JSON** (`src/sim/types.ts`), and viewers only see `Frame`/event/command messages (`src/sim/protocol.ts`).
 - **Fixed time steps:** the plant steps every 1 ms and the PLC scans every 10 ms. The server drives it in real time.
 - **Smooth rendering:** the browser renders about 150 ms behind the newest frame and interpolates, which hides network jitter.
-- **Reproducible runs:** all randomness comes from one seeded RNG stored in the state.
+- **Reproducible runs:** all randomness comes from seeded RNGs stored in the state (one for the line, one each for the operators and the visible incidents, all from the sim seed). The shift goes by the clock unless it is fixed, and a different crew gives different stops.
 
 ### Protocol
 
@@ -323,6 +323,7 @@ backoff.
 | `incidents.ts` | Visible incidents: loose pens, dropped parts, missing springs, tilted or lost pens, jams |
 | `people.ts` | The operators: shifts and handover, chairs, calls, rounds, the airlock door |
 | `floor.ts`, `cells.ts` | Floor plan: door, chairs, walkways and the way between places; the machine bases |
+| `repairs.ts` | Works off robot faults, jams and alarms while an operator is at them |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
 | `machine.ts` | Small shared helpers (events, machine state, batches, ids) |
 | `frame.ts` | State → `Frame` for rendering |
