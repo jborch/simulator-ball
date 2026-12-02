@@ -1,4 +1,6 @@
 import type { IncidentState } from './incidents';
+import type { Leaf } from './guards';
+import type { PeopleState } from './people';
 // Simulation state. Everything here is plain, JSON-serializable data so it can be
 // snapshotted and sent to other browsers (no classes, Maps, Sets or functions).
 import type { MoverProfile, PartType, QualityKey, Step } from './config';
@@ -71,6 +73,8 @@ export interface SnapResult {
   interval: number;
   /** Sim time the stroke ended (the last sample). */
   end: number;
+  /** Where the stroke stood still (a fault, an open guard door, an E-stop): after how much of it, and for how long (s). */
+  pauses: [number, number][];
 }
 
 export interface CycleResult {
@@ -147,6 +151,9 @@ export interface Robot {
   /** Time the current (or last) press stroke actually ran (frozen time excluded), and when it ended. */
   pressTime: number;
   pressEnd: number;
+  /** When that stroke last moved, and where it stood still: after how much of it, and for how long (s). */
+  pressLast: number;
+  pressPauses: [number, number][];
   /** What the current step is doing, for display. */
   phase: 'idle' | 'move' | 'grip' | 'press' | 'starved' | 'blocked' | 'fault';
   holding: Held | null;
@@ -160,7 +167,7 @@ export interface Robot {
   result: CycleResult | null;
   /** Set when a pen has been let go over its bin or tray; the PLC acknowledges by clearing it. */
   dropped: boolean;
-  /** Seconds until an axis fault is repaired; 0 when healthy. The robot is frozen meanwhile. */
+  /** Seconds of work left to repair a fault; 0 when healthy. The robot is frozen meanwhile. */
   fault: number;
   /** What stopped it: an axis fault, or a press overload (EM14). */
   faultKind: 'axis' | 'overload';
@@ -326,9 +333,11 @@ export interface OutTray {
 
 export interface TrayLine {
   trays: OutTray[];
-  /** Good trays on the outfeed stack, and trays pushed into the reject rack. */
+  /** Good trays that have left the line, and trays pushed into the reject rack. */
   stacked: number;
   rejected: number;
+  /** Trays on the outfeed stack, waiting for an operator to collect them. */
+  waiting: number;
   /** Finished checks for the PLC to record (sim times). */
   results: { sr: number | null; count: number; value: number; from: number; to: number }[];
 }
@@ -362,8 +371,21 @@ export interface PlantState {
   orienter: Orienter;
   distribution: Distribution;
   dial: Dial;
-  /** Seconds until each sub-line alarm is cleared by the operator, 0 when clear. */
+  /** Seconds of work left for the operator to clear each alarm, 0 when clear. */
   alarms: Record<AlarmId, number>;
+  /**
+   * What the operators are working on right now: ids of robots, feeders and sub-line alarms
+   * (people.ts). A stop is only worked off while its id is here.
+   */
+  attended: string[];
+  /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open) and which half. */
+  guards: { k: number; leaf: Leaf }[];
+  /** Doors where someone is sent to have a look inside, and how long that takes them (s). */
+  checks: { door: number; leaf: Leaf; left: number }[];
+  /** An operator holds the belt, to take something off it. */
+  beltHeld: boolean;
+  /** Loop position of the belt's splice, which goes round with it. */
+  splice: number;
   bins: Record<string, number>;
   feeders: Feeder[];
   cartridges: CartridgeCell;
@@ -379,7 +401,7 @@ export interface PlantState {
 }
 
 export type StationStep = 'idle' | 'read' | 'retryRead' | 'waitGroup' | 'waitRobot' | 'working' | 'write' | 'retryWrite' | 'leaving';
-export type StationStatus = 'waiting' | 'reading' | 'working' | 'passing' | 'stopped' | 'starved' | 'blocked' | 'fault';
+export type StationStatus = 'waiting' | 'reading' | 'working' | 'passing' | 'stopped' | 'starved' | 'blocked' | 'doorOpen' | 'fault';
 
 export interface PlcStation {
   id: string;
@@ -450,9 +472,13 @@ export interface PlcState {
   autoNext: boolean;
   /** Feeder jam state last seen, to emit events on change. */
   jammed: Record<string, boolean>;
-  /** Sub-line alarms and EM00's drop count last seen, to emit events on change. */
+  /** Alarms and EM00's drop count last seen, to emit events on change. */
   alarms: Record<string, boolean>;
+  /** Movers reported stuck, and the station they were on their way to. */
+  stuck: { incident: number; moverId: number; process: string }[];
   misses: number;
+  /** When each guard door was opened (sim time), null while it is shut. */
+  doors: (number | null)[];
 }
 
 export interface ItemProcessedEvent {
@@ -525,10 +551,16 @@ export type StationCode =
   | 'orienterFault'
   | 'orienterFaultCleared'
   | 'destackerEmpty'
-  | 'destackerRefilled';
+  | 'destackerRefilled'
+  | 'trayJam'
+  | 'trayJamCleared'
+  | 'beltFault'
+  | 'beltFaultCleared'
+  | 'moverJam'
+  | 'moverJamCleared';
 
-/** Sub-line equipment that stops on a fault or an empty consumable until the operator has seen to it. */
-export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker';
+/** Equipment (but for robots and feeders) that stops on a fault or an empty consumable until the operator has seen to it. */
+export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker' | 'trayJam' | 'belt';
 
 export interface StationEvent {
   kind: 'station';
@@ -536,6 +568,18 @@ export interface StationEvent {
   code: StationCode;
   message: string;
   carrier?: string;
+  logged: number;
+}
+
+/** A guard door was opened or shut. */
+export interface DoorEvent {
+  kind: 'door';
+  /** The door's device id, e.g. "L07-UN01-DOOR1". */
+  device: string;
+  open: boolean;
+  message: string;
+  /** Only says how the door is when reporting starts: nothing happened to it. */
+  initial?: boolean;
   logged: number;
 }
 
@@ -548,13 +592,15 @@ export interface SeriesEvent {
   /** Wall-clock ms of the first sample, and ms between samples. */
   start: number;
   interval: number;
+  /** Breaks in the recording: after how many ms of it, and how long (ms). Later samples come that much later. */
+  pauses?: [number, number][];
   /** One array of samples per property name. */
   values: Record<string, number[]>;
   /** Event logged with the first sample. */
   startEvent: string;
 }
 
-export type SimEvent = ItemProcessedEvent | ItemsMergedEvent | MachineEvent | CommandEvent | StationEvent | BatchEvent | SeriesEvent;
+export type SimEvent = ItemProcessedEvent | ItemsMergedEvent | MachineEvent | CommandEvent | StationEvent | DoorEvent | BatchEvent | SeriesEvent;
 
 export interface MesState {
   /** Identifier marked on each pen still on the line, by SR id. */
@@ -572,19 +618,34 @@ export interface MesState {
 export type Lighting = 'day' | 'evening' | 'night' | 'dim';
 export const LIGHTINGS: Lighting[] = ['day', 'evening', 'night', 'dim'];
 
+/** Working shifts (hours and crews in people.ts). */
+export type Shift = 'day' | 'evening' | 'night';
+export const SHIFTS: Shift[] = ['day', 'evening', 'night'];
+
 /**
- * How the surroundings look, as opposed to how the line runs: lighting, how the cameras happen to
- * be mounted, the movers' wear, people walking past. Every camera derives its share from the seed,
+ * How the surroundings look, as opposed to how the line runs: the shift and its lighting, how the
+ * cameras happen to be mounted, the movers' wear. Every camera derives its share from the seed,
  * so they all agree; a new seed is a new "installation".
  */
 export interface SceneState {
   seed: number;
+  /** The lighting now, and whether it follows the shift or is fixed. */
   lighting: Lighting;
+  lightingMode: Lighting | 'shift';
+  /** The shift at work now, and whether it goes by the clock or is fixed. */
+  shift: Shift;
+  shiftMode: Shift | 'clock';
+  /**
+   * The hall's local clock, ms ahead of the sim's (`epochMs` + sim time, UTC): the time zone, plus
+   * any time the sim has skipped (e.g. the computer slept). The host keeps it up to date.
+   */
+  localOffsetMs: number;
 }
 
 export interface SimState {
   epochMs: number;
   scene: SceneState;
+  people: PeopleState;
   rng: RngState;
   plant: PlantState;
   plc: PlcState;

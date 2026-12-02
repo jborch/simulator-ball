@@ -5,6 +5,7 @@
 import { raise } from './alarms';
 import type { LineConfig } from './config';
 import { makeIdentifier } from './gs1';
+import { wear } from './incidents';
 import { emit, now, subProcessId } from './machine';
 import { evaluate } from './records';
 import { type RngState, normal, random } from './rng';
@@ -105,7 +106,8 @@ function finish(p: PlantState, cfg: LineConfig, rng: RngState, op: DialOp, from:
       const q = cfg.quality.labelQuality;
       part.label = part.print;
       if (cfg.faults.enabled) d.roll = Math.max(0, d.roll - 1);
-      part.quality = normal(rng, q.mean, q.sd);
+      // A web running off its rollers puts the labels on askew.
+      part.quality = normal(rng, q.mean, q.sd) - 0.1 * wear(p, 'labelWeb', 'label');
       d.results.push({ op, uid: part.uid, from, to: p.t });
       return;
     }

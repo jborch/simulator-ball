@@ -195,6 +195,11 @@ export const LINE = {
     /** Where the destacker stands, EM61's camera, and the end of the conveyor (along a). */
     destack: -0.12, end: 0.44,
     speed: 0.15, pitch: 0.12,
+    /**
+     * The outfeed stack of good trays, past the end: an operator is called to collect them once there
+     * are this many, and it has room for this many (then the tray line waits). Taking them takes `collect` s.
+     */
+    stackAt: 0.12, callAt: 6, room: 12, collect: 6,
     /** Stack of empty trays the destacker holds (refilled by the operator, never runs out here). */
     stack: 8,
     check: { id: 'EM61', name: 'Tray inspection', unit: 'UN03', a: 0.22, mech: 1.0, fixed: 1.0,
@@ -213,7 +218,7 @@ export const LINE = {
     },
     { id: 'bases', unit: 'UN01', part: 'springBase', interval: 0.8, track: 0.2, pitch: 0.012, speed: 0.12, pickZ: 0.2 },
     // Housings go onto the dial at EM30: the track ends at the dial's load position.
-    { id: 'housings', unit: 'UN02', part: 'housing', interval: 1.1, track: 0.24, pitch: 0.03, speed: 0.12, pickZ: 0.3, r: 0.61 },
+    { id: 'housings', unit: 'UN02', part: 'housing', interval: 1.1, track: 0.24, pitch: 0.03, speed: 0.12, pickZ: 0.3, r: 0.61, bowl: 0.36 },
   ] as FeederDef[],
   /**
    * EM13 takes spring bases off the end of their feeder track, turns each to the right angle and
@@ -250,37 +255,69 @@ export const LINE = {
     },
   },
   distribution: { from: 2.2, speed: 0.12, pitch: 0.012, r: 0.3, cupR: 0.24, divert: 0.3, cupZ: 0.21, stations: ['EM14A', 'EM14B', 'EM14C', 'EM14D'] },
-  /** Random faults, all drawn from the seeded RNG. Repair times are uniform in [min, max] seconds. */
+  /**
+   * Random faults, all drawn from the seeded RNG. Repair times are uniform in [min, max] seconds, and
+   * are the operator's work at the station: how long a stop lasts also depends on how far away they
+   * were and whether they were free (people.ts), typically some 10 s more.
+   */
   faults: {
     enabled: true,
-    /** Probability that feeding one part jams the bowl (four bowls: about 6 jams an hour in all). */
-    feederJamPerPart: 1 / 600,
-    feederRepair: [20, 60] as [number, number],
+    /** Probability that feeding one part jams the bowl (four bowls: about 5 jams an hour in all). */
+    feederJamPerPart: 1 / 700,
+    feederRepair: [10, 50] as [number, number],
     /**
-     * Mean operating seconds (robot busy) between axis faults, per robot. With 17 robots that is
-     * about 7 axis faults an hour on the line, as v1 had with half as many robots.
+     * Mean operating seconds (robot busy) between axis faults, per robot: about 5 an hour on the
+     * line. Others come with signs a camera can see (`incidents` below), about 2 an hour.
      */
-    robotMtbf: 3000,
-    robotRepair: [30, 90] as [number, number],
+    robotMtbf: 4200,
+    robotRepair: [20, 80] as [number, number],
     /** Probability that a placed part doesn't seat and is lost. */
     misplaceRate: 0.003,
     /** Probability that the housing dial jams on a turn, and the time to clear it. */
     dialJamPerIndex: 1 / 2500,
-    dialRepair: [20, 60] as [number, number],
+    dialRepair: [10, 50] as [number, number],
     /** Labels on a roll at EM31; changing an empty roll. */
     labelRoll: 500,
-    rollChange: [30, 60] as [number, number],
+    rollChange: [20, 50] as [number, number],
     /** Mean operating seconds between EM13 orienter faults, and the repair time. */
     orienterMtbf: 2400,
-    orienterRepair: [20, 60] as [number, number],
+    orienterRepair: [10, 50] as [number, number],
     /** Probability that EM00 drops a cartridge it picks from the nest (it is scrapped). */
     pickMiss: 0.003,
     /** Empty trays the destacker holds; refilling it once empty. */
     trayStack: 20,
-    stackRefill: [30, 60] as [number, number],
+    stackRefill: [20, 50] as [number, number],
     /** Probability that an EM14 press stroke overloads (the press stops until reset), and the reset time. */
-    pressOverload: 0.002,
-    overloadRepair: [30, 90] as [number, number],
+    pressOverload: 0.0015,
+    overloadRepair: [20, 80] as [number, number],
+    /** Freeing a mover stuck on the belt, a tray stuck in the destacker, and mending the belt. */
+    jamRepair: [15, 40] as [number, number],
+    trayJamRepair: [10, 50] as [number, number],
+    beltRepair: [60, 120] as [number, number],
+  },
+  /**
+   * Visible incidents (incidents.ts): what a camera sees before the line stops. They happen by
+   * themselves when faults are on, in view of a station camera. Only while the line runs.
+   */
+  incidents: {
+    perHour: { gradual: 4, sudden: 2 },
+    /** How often each happens, relative to the others of its sort. */
+    gradual: { looseHose: 1, oilLeak: 1, looseGripper: 1, debris: 1, crookedPart: 1.5, labelWeb: 0.8, trayStack: 0.8, dragging: 1, beltSplice: 0.4 },
+    sudden: { loosePen: 1, droppedPart: 1, tiltedPen: 1, missingSpring: 0.6, emptyMover: 0.4 },
+    /** Stations the cameras are at. */
+    stations: ['EM11', 'EM14B', 'EM40', 'EM41', 'EM60'],
+    /** Seconds of running a gradual one takes to develop in full. */
+    develops: [360, 1200] as [number, number],
+    /** Work to put one right before it has stopped anything, and to pick up something out of place (s). */
+    care: [8, 20] as [number, number],
+    pickUp: [3, 6] as [number, number],
+    /** Repairs take this much longer when it has been left until it broke. */
+    damage: 1.5,
+    /**
+     * Probability that a robot runs into it each time it comes down on the mover (missingSpring: that
+     * an EM14 press goes through to its stop), and that a loose pen catches on a gate it passes.
+     */
+    strike: { droppedPart: 0.12, tiltedPen: 0.35, emptyMover: 0.2, missingSpring: 0.5, loosePen: 0.05 },
   },
   batch: {
     /**
@@ -455,6 +492,8 @@ export interface FeederDef {
   speed: number;
   /** Gripper height when picking from the end of the track; feeders sit on stands so parts are near safe height. */
   pickZ: number;
+  /** How far along the belt from where its parts are taken the bowl stands, if not right behind it. */
+  bowl?: number;
   /** Where the track's pick end is (station-local r), if not at `layout.feederR`. */
   r?: number;
   /** Inline inspection on the track: camera at `at`, air jet at `jetAt` (track positions, 0 = pick end). */

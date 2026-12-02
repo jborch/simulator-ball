@@ -69,21 +69,47 @@
           <div id="snap-tip" hidden></div>
         </div>
       </section>
+      <h3 title="A new shift comes in through the airlock and takes over from the one before">Shift</h3>
+      <section id="shift">
+        <select id="scene-shift" aria-label="Shift"></select>
+        <span id="shift-info" class="muted"></span>
+      </section>
+      <h3 title="The robots behind an open guard door stand still">Guard doors</h3>
+      <section id="doors"></section>
       <h3>Faults</h3>
       <section id="faults">
         <select id="fault-target"></select>
         <button id="fault-inject" class="danger">Inject fault</button>
       </section>
-      <h3 title="For testing vision on the camera feeds: these only show on camera, the line's sensors don't report them">Vision tests</h3>
+      <h3 title="What shows on camera before the line stops. The line's own sensors don't report it, and the operators don't notice it in passing">Early signs</h3>
       <section id="vision">
         <div class="row">
           <select id="incident-kind" aria-label="Visible incident"></select>
+        </div>
+        <div class="row">
           <select id="incident-cam" aria-label="In view of camera"></select>
+          <select id="incident-time" aria-label="Develops in" title="How long it takes to develop in full">
+            <option value="">6–20 min</option>
+            <option value="60">1 min</option>
+            <option value="180">3 min</option>
+            <option value="600">10 min</option>
+            <option value="3600">1 hour</option>
+          </select>
           <button id="incident-inject" class="danger">Inject</button>
         </div>
         <div class="row">
+          <select id="check-cam" aria-label="Station to look at"></select>
+          <button id="check-send" title="As when a camera has shown something: an operator goes there and puts right what they find">Send someone to look</button>
+        </div>
+        <div class="row">
+          <label class="chk" title="They then also happen by themselves now and then"><input type="checkbox" id="incident-natural" /> Also by themselves</label>
+        </div>
+        <div class="row">
+          <span id="incident-info" class="muted"></span>
+        </div>
+        <div class="row">
           <select id="scene-lighting" aria-label="Lighting"></select>
-          <button id="scene-seed" title="A new scene seed: camera mounts, mover wear, people">New scene</button>
+          <button id="scene-seed" title="A new scene seed: camera mounts, mover wear">New scene</button>
           <span id="scene-info" class="muted"></span>
         </div>
       </section>

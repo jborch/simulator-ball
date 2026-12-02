@@ -22,7 +22,7 @@ const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 *
  * Records one press stroke of `duration` seconds. `peak` (N) and `position` (mm) are what the
  * sensor sees of this housing's snap; with `engages` false the clip never snaps over.
  */
-export function snapCurve(cfg: LineConfig, rng: RngState, peak: number, position: number, duration: number, end: number): SnapResult {
+export function snapCurve(cfg: LineConfig, rng: RngState, peak: number, position: number, duration: number, end: number, pauses: [number, number][] = []): SnapResult {
   const { stroke, sampleHz, noise } = cfg.snap;
   // Keep to what the mechanics allow, however far quality shifts push the true values: the clip
   // can't snap before the stroke starts or after it ends, and force is never negative.
@@ -52,7 +52,7 @@ export function snapCurve(cfg: LineConfig, rng: RngState, peak: number, position
     force.push(round(Math.max(0, f + normal(rng, 0, noise)), 3));
     displacement.push(round(d, 4));
   }
-  return { ...judge(cfg, force, displacement), force, displacement, interval: (duration * 1000) / (n - 1), end };
+  return { ...judge(cfg, force, displacement), force, displacement, interval: (duration * 1000) / (n - 1), end, pauses };
 }
 
 /** What the force monitor makes of a curve: peak, snap position, and whether it's a good snap. */

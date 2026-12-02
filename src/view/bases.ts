@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
-import { cells } from './cells';
-import { BELT_Y, M, TABLE, mat } from './build';
-import { batch, block, finish, gland, hardware, hose, plate, profile, round, warning } from './hardware';
+import { cells } from '../sim/cells';
+import { BELT_Y, TABLE, mat } from './build';
+import { batch, block, finish, gland, hardware, hose, plate, profile, round } from './hardware';
 import { applyContactMap } from './occlusion';
 import { brushedFinish, brushedUv } from './textures';
 import { contactPatch } from './hall';
@@ -14,7 +14,6 @@ import { powderCoat } from './finishes';
 const deck = mat(0x868c8f, { roughness: 1, map: brushedFinish().map, roughnessMap: brushedFinish().rough, metalness: 1 });
 const topFinish = deck.clone();
 const rubber = finish.seal;
-const glazingSeal = mat(0x2c3434, { roughness: 0.62 });
 const dark = finish.graphite;
 /** RAL 7035 powder coat, a shade warm. */
 const enameled = powderCoat(0xc6c7bd);
@@ -171,89 +170,6 @@ function consolePanel(g: THREE.Group, x: number, z: number): void {
   gland(g, x - 0.12, top, z - 0.12, 0.006);
 }
 
-/**
- * EPDM glazing gasket round a pane (centre cx, cy in the plane z), as framed glass has; `open`
- * leaves out a free or meeting edge (-1/+1 for one side, 2 for both).
- */
-function gasket(g: THREE.Group, cx: number, cy: number, z: number, w: number, h: number, alongZ = false, open = 0): void {
-  const t = 0.004;
-  for (const dy of [-1, 1]) {
-    const b = block(g, cx, cy + (dy * (h + t)) / 2, z, alongZ ? 0.004 : w + 2 * t, t, alongZ ? w + 2 * t : 0.004, glazingSeal);
-    b.castShadow = false;
-  }
-  for (const dx of [-1, 1]) {
-    if (dx === open || open === 2) continue;
-    const off = (dx * (w + t)) / 2;
-    const b = block(g, alongZ ? cx : cx + off, cy, alongZ ? z + off : z, alongZ ? 0.004 : t, h, alongZ ? t : 0.004, glazingSeal);
-    b.castShadow = false;
-  }
-}
-
-/** A glazed outer access panel. Narrow hardware and clear work zone on the belt side. */
-function guard(g: THREE.Group, x: number, z: number, w: number, h: number, endReturn: number): void {
-  const bottom = top + 0.055;
-  for (const dx of [-w / 2, w / 2]) {
-    const postZ = dx > 0 ? z - endReturn : z;
-    profile(g, [x + dx, top, postZ], [x + dx, top + h, postZ], 0.025);
-    block(g, x + dx, top + 0.007, postZ, 0.055, 0.014, 0.055, dark);
-  }
-  for (const y of [bottom, top + h - 0.012]) profile(g, [x - w / 2, y, z], [x + w / 2, y, z], 0.024);
-  if (endReturn) {
-    // Wrap the fixed pane around the press bay. The corner is supported
-    // by the two return rails, so the aisle-side sightline stays clear.
-    const ex = x + w / 2;
-    for (const y of [bottom, top + h - 0.012]) profile(g, [ex, y, z], [ex, y, z - endReturn], 0.024);
-    const side = new THREE.Mesh(new THREE.PlaneGeometry(endReturn - 0.014, h - 0.082), finish.glass);
-    side.rotation.y = Math.PI / 2;
-    side.position.set(ex, top + (h + 0.046) / 2, z - endReturn / 2);
-    g.add(side);
-    // Held in the two return rails; its upright edges are free.
-    gasket(g, ex, side.position.y, z - endReturn / 2, endReturn - 0.026, h - 0.094, true, 2);
-  }
-  // A fixed light and an opening leaf share the frame, each pane in its black glazing gasket.
-  const paneHeight = h - 0.082;
-  const centerY = top + (h + 0.046) / 2;
-  const clearWidth = w - 0.026;
-  for (const sign of [-1, 1]) {
-    const cx = x + (sign * clearWidth) / 4;
-    const paneWidth = clearWidth / 2 - 0.016;
-    const pane = new THREE.Mesh(new THREE.PlaneGeometry(paneWidth, paneHeight - 0.012), finish.glass);
-    pane.position.set(cx, centerY, z);
-    g.add(pane);
-    gasket(g, cx, centerY, z, paneWidth, paneHeight - 0.012, false, -sign);
-    if (sign < 0) {
-      // Slim anodised meeting rail between the fixed light and the leaf.
-      block(g, x, centerY, z, 0.01, paneHeight, 0.008, M.frame).castShadow = false;
-      continue; // The movable leaf is supported by its hinges.
-    }
-    for (const dy of [-1, 1]) {
-      block(g, cx, centerY + dy * (paneHeight / 2 - 0.005), z + 0.002, 0.052, 0.014, 0.009, rubber);
-      for (const dx of [-0.018, 0.018]) {
-        round(g, cx + dx, centerY + dy * (paneHeight / 2 - 0.005), z + 0.007, 0.003, 0.002, trim, 12).rotation.x = Math.PI / 2;
-      }
-    }
-  }
-  // Coded interlock at the free end of the door, wired into the top rail.
-  block(g, x - 0.04, top + h - 0.021, z + 0.014, 0.056, 0.021, 0.018, dark);
-  block(g, x - 0.04, top + h - 0.043, z + 0.008, 0.043, 0.013, 0.015, rubber);
-  hose(
-    g,
-    [
-      [x - 0.068, top + h - 0.02, z + 0.014],
-      [x - 0.08, top + h - 0.02, z + 0.019],
-      [x - 0.095, top + h - 0.012, z + 0.012],
-    ],
-    0.0024,
-  );
-  warning(g, x - w * 0.33, top + 0.122, z + 0.003, 0.079);
-  for (const y of [0.13, h - 0.08]) {
-    block(g, x - w / 2 + 0.012, top + y, z + 0.015, 0.042, 0.032, 0.009, dark);
-    round(g, x - w / 2 + 0.011, top + y, z + 0.021, 0.005, 0.042, trim, 12);
-  }
-  for (const y of [0.21, 0.28]) block(g, x - 0.043, top + y, z + 0.017, 0.012, 0.012, 0.033, dark);
-  block(g, x - 0.043, top + 0.245, z + 0.033, 0.013, 0.083, 0.015, rubber);
-}
-
 function bench(
   root: THREE.Group,
   x: number,
@@ -263,7 +179,6 @@ function bench(
   name: string,
   detail: string,
   closed: boolean,
-  guardWidth: number,
   hmi = false,
   /** How far the top reaches past the frame toward -x and +x (world), to meet the next bench. */
   reach: [number, number] = [0, 0],
@@ -404,8 +319,8 @@ function bench(
       );
     }
   }
-  if (guardWidth) guard(g, 0, side + 0.01, guardWidth, 0.91, name === 'EM14' ? 0.17 : 0);
-  if (hmi) consolePanel(g, -w * 0.35, side + 0.025);
+  // On the corner post of the enclosure, clear of the guard door.
+  if (hmi) consolePanel(g, -w / 2 - 0.03, side + 0.1);
   batch(g);
   root.add(g);
 }
@@ -426,7 +341,7 @@ export function buildBases(cfg: LineConfig): THREE.Group {
     const front = (o: (typeof cells)[number]) => o.z + (Math.sign(o.z) * o.d) / 2;
     const lined = (dir: number) =>
       gap(dir) > 0 && row.some((o) => Math.abs(o.x - (dir * o.w) / 2 - (c.x + (dir * c.w) / 2)) < 0.4 && Math.abs(front(o) - front(c)) < 0.005);
-    bench(group, c.x, c.z, c.w, c.d, c.id, c.name, c.closed, c.guard, c.hmi, [gap(-1), gap(1)], [lined(-1), lined(1)]);
+    bench(group, c.x, c.z, c.w, c.d, c.id, c.name, c.closed, c.hmi, [gap(-1), gap(1)], [lined(-1), lined(1)]);
   }
   for (const dir of [-1, 1]) {
     const g = new THREE.Group();

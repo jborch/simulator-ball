@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import type { LineConfig } from '../sim/config';
+import { doorStates } from '../sim/plc';
 import { Simulation } from '../sim/simulation';
 import { steadyConfig } from '../sim/testing';
 import type { SimEvent } from '../sim/types';
@@ -207,6 +208,40 @@ describe('CATCH.AI mapping', () => {
     for (const d of data) for (const k of Object.keys(d.Properties ?? {})) expect(allKeys).toContain(k);
     expect(data.some((d) => d.Events && Object.keys(d.Events).includes(evKeys['Feeder Jam']))).toBe(true);
   });
+});
+
+describe('guard doors', () => {
+  test('every door reports its state when reporting starts, then each opening and closing with a Boolean and an event', async () => {
+    const server = new FakeServer();
+    const { cfg, events, sim } = run(300);
+    const r = new Reporter(new CatchAiApi('/catchai', undefined, server.fetch), cfg, null, { now: () => EPOCH });
+    const start = new Simulation({ seed: 21, cfg, epochMs: EPOCH });
+    r.push(doorStates(start.state, cfg));
+    r.push(events);
+    for (let i = 0; i < 50 && (i === 0 || r.status().queued > 0); i++) await r.tick();
+    expect(r.status().rejected).toBe(0);
+
+    const prop = server.properties.find((p) => p.Name === 'Door Open')!;
+    expect(prop).toMatchObject({ Type: 'Boolean' });
+    const key = (name: string) => server.events.find((e) => e.Name === name)!.Key;
+    const doors = server.devices.filter((d) => /-DOOR\d$/.test(d.DeviceId)).map((d) => d.DeviceId);
+    expect(doors).toHaveLength(8);
+    for (const id of doors) {
+      const rows = server.data.filter((d) => d.DeviceId === id).sort((a, b) => a.Logged.localeCompare(b.Logged));
+      expect(rows[0].Properties).toEqual({ [prop.Key]: false });
+      expect(rows[0].Events).toBeUndefined();
+      // Open, shut, open, ... each with its own event.
+      rows.slice(1).forEach((d, i) => {
+        const open = i % 2 === 0;
+        expect(d.Properties).toEqual({ [prop.Key]: open });
+        expect(Object.keys(d.Events ?? {})).toEqual([key(open ? 'Door Opened' : 'Door Closed')]);
+      });
+    }
+    // The run has a robot fault and a feeder jam at the infeed.
+    const infeed = server.data.filter((d) => d.DeviceId === `${cfg.id}-UN01-DOOR1`);
+    expect(infeed.length).toBeGreaterThanOrEqual(3);
+    expect(sim.state.plant.guards.every((g) => g.k === 0)).toBe(true);
+  }, 30_000);
 });
 
 describe('Reporter', () => {

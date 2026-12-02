@@ -1,7 +1,8 @@
 // What the line looks like in CATCH.AI: devices, processes, properties, events and the batch
 // period type. Derived from the line config so it can't drift from what the sim reports.
 import type { LineConfig, PartType, SubProcessDef } from '../sim/config';
-import { deviceName, feederId, measurementName, placers, processId, rejectProcessId, stationById, subProcessId, trayProcessId, unitId } from '../sim/machine';
+import { GUARD_DOORS } from '../sim/guards';
+import { deviceName, doorDeviceId, feederId, measurementName, placers, processId, rejectProcessId, stationById, subProcessId, trayProcessId, unitId } from '../sim/machine';
 import { SNAP_START } from '../sim/records';
 import type { StationCode } from '../sim/types';
 import { Severity, type Device, type EventDefinition, type ItemView, type Process, type PropertyDefinition } from './types';
@@ -28,6 +29,7 @@ export const COLLET_TYPE = 'Collet';
 export const PROPERTY = {
   scopedId: 'Item Scoped Id',
   machineState: 'Machine State',
+  doorOpen: 'Door Open',
 } as const;
 
 export const EVENT = {
@@ -35,6 +37,8 @@ export const EVENT = {
   command: 'Command',
   batchStarted: 'Batch Started',
   batchCompleted: 'Batch Completed',
+  doorOpened: 'Door Opened',
+  doorClosed: 'Door Closed',
 } as const;
 
 /** CATCH.AI event per station event code. */
@@ -57,6 +61,12 @@ export const STATION_EVENTS: Record<StationCode, EventSpec> = {
   orienterFaultCleared: { Name: 'Orienter Fault Cleared', Severity: Severity.Info },
   destackerEmpty: { Name: 'Destacker Empty', Severity: Severity.Warning },
   destackerRefilled: { Name: 'Destacker Refilled', Severity: Severity.Info },
+  trayJam: { Name: 'Tray Jam', Severity: Severity.Error },
+  trayJamCleared: { Name: 'Tray Jam Cleared', Severity: Severity.Info },
+  beltFault: { Name: 'Belt Fault', Severity: Severity.Error },
+  beltFaultCleared: { Name: 'Belt Fault Cleared', Severity: Severity.Info },
+  moverJam: { Name: 'Mover Jam', Severity: Severity.Error },
+  moverJamCleared: { Name: 'Mover Jam Cleared', Severity: Severity.Info },
 };
 
 const itemType = (part: PartType) => part[0].toUpperCase() + part.slice(1);
@@ -121,6 +131,9 @@ export function catalogue(cfg: LineConfig): Catalogue {
   devices.push(child(check.unit, subProcessId(cfg, check), check.name));
   process(subProcessId(cfg, check), 'Tray', { HasResult: true });
 
+  // The guard doors of the enclosure: devices without a process, with a Boolean for the interlock.
+  for (const d of GUARD_DOORS) devices.push(child(d.unit, doorDeviceId(cfg, d), `Guard door, ${d.name.toLowerCase()}`));
+
   const properties: PropertySpec[] = [
     { Name: PROPERTY.scopedId, Type: 'Integer', Description: 'Scoped id of the item the data belongs to' },
     { Name: 'Mover Id', Type: 'String', Description: 'Mover (carrier) number' },
@@ -140,6 +153,7 @@ export function catalogue(cfg: LineConfig): Catalogue {
     { Name: 'Tray Count', Type: 'Integer', Description: 'Pens in the tray when it left' },
     { Name: 'Bin', Type: 'String', Description: 'Reject bin' },
     { Name: PROPERTY.machineState, Type: 'String', Description: 'PackML-style machine state' },
+    { Name: PROPERTY.doorOpen, Type: 'Boolean', Description: 'Guard door open (the robots behind it stand still)' },
     // One property per measurement, however many stations measure it (EM14A–D).
     ...[...cfg.stations.filter((d) => d.inspect), ...subs]
       .map((d) => d.inspect!)
@@ -156,6 +170,8 @@ export function catalogue(cfg: LineConfig): Catalogue {
     { Name: EVENT.batchStarted, Severity: Severity.Info },
     { Name: SNAP_START, Severity: Severity.Debug, Description: 'Start of a snap curve at EM40' },
     { Name: EVENT.batchCompleted, Severity: Severity.Info },
+    { Name: EVENT.doorOpened, Severity: Severity.Info, Description: 'An operator opened a guard door' },
+    { Name: EVENT.doorClosed, Severity: Severity.Info, Description: 'A guard door was shut again' },
     ...Object.values(STATION_EVENTS),
   ];
 

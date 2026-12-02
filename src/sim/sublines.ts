@@ -2,6 +2,7 @@
 // spring base orienter (EM13) and the distribution conveyor that brings spring bases to the four
 // EM14 presses. The plant side moves parts and takes measurements; the PLC side gives each part
 // its SR id, records the inspection and decides where the part goes (shift-register tracking).
+import { zones } from './guards';
 import { raise } from './alarms';
 import type { LineConfig, SubProcessDef } from './config';
 import { nextFailure } from './devices';
@@ -90,8 +91,11 @@ export function stepDistribution(p: PlantState, cfg: LineConfig, dt: number): vo
   const def = cfg.distribution;
   const d = p.distribution;
   const cupAt = def.stations.map((id) => cfg.stations.find((s) => s.id === id)!.s);
-  for (const c of d.cups) {
-    if (c.filling > 0) {
+  // The pushers stand still behind an open guard door; the conveyor is no danger and goes on.
+  const zone = zones(cfg);
+  const still = def.stations.map((id) => p.guards[zone.stations[cfg.stations.findIndex((s) => s.id === id)].door].k > 0);
+  for (const [i, c] of d.cups.entries()) {
+    if (c.filling > 0 && !still[i]) {
       c.filling -= dt;
       if (c.filling <= 0) {
         c.filling = 0;
@@ -109,7 +113,7 @@ export function stepDistribution(p: PlantState, cfg: LineConfig, dt: number): vo
     // The diverter acts on a part anywhere in its window during this step, however far it moved.
     const k = cupAt.findIndex((x) => before <= x + def.pitch / 2 && it.x >= x - def.pitch / 2);
     const cup = d.cups[k];
-    if (cup && !cup.full && cup.filling === 0 && cup.sr === null) {
+    if (cup && !still[k] && !cup.full && cup.filling === 0 && cup.sr === null) {
       cup.sr = it.sr;
       cup.filling = def.divert;
       d.items.splice(i--, 1);

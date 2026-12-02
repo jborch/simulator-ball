@@ -36,7 +36,8 @@ const components = [
   'Head',
   'Sleeve',
   'Forearm',
-  'Trouser',
+  'Thigh',
+  'Shin',
   'Tablet',
 ] as const;
 export function installHardware(root: THREE.Object3D): void {

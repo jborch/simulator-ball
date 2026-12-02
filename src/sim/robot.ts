@@ -5,9 +5,10 @@
 // falling into bins) happen here, at grip and release.
 import { moverById, placeOnMover } from './assembly';
 import type { LineConfig, RobotDef, StationDef } from './config';
-import { nextFailure, repairTime } from './devices';
+import { repairTime } from './devices';
 import { dialPick, takeFromDial } from './dial';
 import { colletAtPick } from './cartridges';
+import { isEmpty, runsInto, wear } from './incidents';
 import { seatedTip, trayPocket } from './layout';
 import { type RngState, random } from './rng';
 import type { Distribution, Feeder, PlaceOp, PlantState, Robot, RobotJob, RobotStep } from './types';
@@ -31,6 +32,8 @@ export function createRobot(safeZ: number, home: number, nextFault: number): Rob
     pressFrom: safeZ,
     pressTime: 0,
     pressEnd: 0,
+    pressLast: 0,
+    pressPauses: [],
     phase: 'idle',
     holding: null,
     op: null,
@@ -214,16 +217,10 @@ function timer(robot: Robot, seconds: number, dt: number): boolean {
 
 /** Advances a station robot one plant step. */
 export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, rdef: RobotDef, robot: Robot, dt: number): void {
-  // An axis fault freezes the robot until the (simulated) operator has repaired it.
+  // A fault freezes the robot until an operator has come and repaired it (repairs.ts).
   if (robot.fault > 0) {
     robot.phase = 'fault';
     robot.va = robot.vr = robot.vz = 0;
-    robot.fault -= dt;
-    if (robot.fault <= 0) {
-      robot.fault = 0;
-      robot.faultKind = 'axis';
-      robot.nextFault = nextFailure(rng, cfg.faults.robotMtbf);
-    }
     return;
   }
   if (cfg.faults.enabled && robot.job !== null) {
@@ -240,6 +237,16 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
     return;
   }
   let finished = false;
+
+  // Coming down on a mover with something out of place on it, it may run into that.
+  if (!robot.stepStarted && (step.k === 'press' || (step.k === 'z' && step.to === 'mover'))) {
+    const repair = runsInto(p, cfg, rdef.id, rdef.step, robot.moverId, robot.job === 'pickMover');
+    if (repair > 0) {
+      robot.fault = repair;
+      robot.faultKind = rdef.step === 'springBase' ? 'overload' : 'axis';
+      return;
+    }
+  }
 
   switch (step.k) {
     case 'z':
@@ -304,7 +311,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       if (!finished) break;
       if (step.from === 'mover') {
         const m = moverById(p, robot.moverId);
-        robot.holding = m.load ? { kind: 'pen', load: m.load } : null;
+        robot.holding = m.load && !isEmpty(p, m.id) ? { kind: 'pen', load: m.load } : null;
         m.load = null;
       } else if (rdef.source === 'collet') {
         // The cartridge comes out of its collet; the empty collet goes back round to be refilled.
@@ -331,7 +338,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       robot.phase = 'grip';
       finished = timer(robot, cfg.robot.gripTime, dt);
       if (!finished) break;
-      if (step.to === 'mover') release(p, cfg, rng, def, robot);
+      if (step.to === 'mover') release(p, cfg, rng, def, rdef, robot);
       else drop(p, robot);
       robot.holding = null;
       break;
@@ -347,6 +354,8 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
         robot.dwellMech = step.mech;
         robot.pressFrom = robot.z;
         robot.pressTime = 0;
+        robot.pressPauses = [];
+        robot.pressLast = p.t - dt;
         robot.ta = robot.a;
         robot.tr = robot.r;
         robot.tz = moverHeight(p, cfg, rdef, robot);
@@ -357,6 +366,9 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       robot.z = robot.tz + (robot.pressFrom - robot.tz) * k;
       robot.vz = robot.dwellMech > 0 ? ((robot.tz - robot.pressFrom) / step.mech) * p.speed : 0;
       // Only time the stroke really ran counts (a frozen robot isn't stepped at all).
+      const still = p.t - robot.pressLast - dt;
+      if (still > dt / 2) robot.pressPauses.push([robot.pressTime, still]);
+      robot.pressLast = p.t;
       robot.pressTime += dt;
       finished = robot.dwellMech <= 0;
       if (finished) robot.pressEnd = p.t;
@@ -383,10 +395,12 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
 }
 
 /** Lets go of a part on the mover. A part that doesn't seat, or has nothing to go onto, is scrap. */
-function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, robot: Robot): void {
-  const misplaced = cfg.faults.enabled && random(rng) < cfg.faults.misplaceRate;
+function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, rdef: RobotDef, robot: Robot): void {
+  // A gripper well on its way to working loose lets more parts go askew.
+  const loose = 0.2 * Math.max(0, wear(p, 'looseGripper', rdef.id) - 0.5);
+  const misplaced = (cfg.faults.enabled && random(rng) < cfg.faults.misplaceRate) || (loose > 0 && random(p.incidents.rng) < loose);
   const label = robot.holding?.kind === 'part' ? robot.holding.label : undefined;
-  const stroke = { duration: robot.pressTime, end: robot.pressEnd };
+  const stroke = { duration: robot.pressTime, end: robot.pressEnd, pauses: robot.pressPauses };
   const result = misplaced || !robot.op ? null : placeOnMover(p, cfg, rng, def, robot.op, robot.moverId, label, stroke);
   if (result === null) p.scrap[def.id] = (p.scrap[def.id] ?? 0) + 1;
   // The PLC records the parts as placed either way: it can't see that one didn't seat.

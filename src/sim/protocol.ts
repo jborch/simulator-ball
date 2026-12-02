@@ -3,7 +3,8 @@
 import type { ReporterStatus } from '../catchai/reporter';
 import type { PartType } from './config';
 import type { IncidentKind } from './incidents';
-import type { AlarmId, Batch, Lighting, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
+import type { Act } from './people';
+import type { AlarmId, Batch, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
 
 export type Command =
   | { type: 'start' }
@@ -21,11 +22,16 @@ export type Command =
   | { type: 'fault'; target: string }
   /**
    * Starts a visible incident (incidents.ts) near a station, or a random one. Only the cameras see
-   * it: it raises no alarm and isn't logged as an event.
+   * it: it raises no alarm and isn't logged as an event until it stops something. `seconds`: how long a
+   * gradual one takes to develop.
    */
-  | { type: 'incident'; kind: IncidentKind; station?: string }
-  /** Changes the surroundings: lighting, or a new scene seed (camera mounts, wear, people). */
-  | { type: 'scene'; lighting?: Lighting; seed?: number };
+  | { type: 'incident'; kind: IncidentKind; station?: string; seconds?: number }
+  /** Sends an operator to look at a station, e.g. because of what its camera shows (incidents.ts). */
+  | { type: 'check'; station: string }
+  /** Whether visible incidents also happen by themselves. */
+  | { type: 'incidents'; natural: boolean }
+  /** Changes the surroundings: the shift, the lighting, or a new scene seed (camera mounts, wear). */
+  | { type: 'scene'; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode']; seed?: number };
 
 export interface MoverFrame {
   id: number;
@@ -62,7 +68,7 @@ export interface StationFrame {
   robots: RobotFrame[];
   /** The station's laser marker is firing. */
   laser: boolean;
-  /** Seconds until the last robot fault is repaired, or 0. */
+  /** Seconds of repair work left on the robot being repaired, else on the station's worst fault, or 0. */
   fault: number;
   scrap: number;
 }
@@ -72,6 +78,9 @@ export interface IncidentFrame {
   id: number;
   kind: IncidentKind;
   station: string;
+  /** How far it has developed, 0..1, and the equipment it is on. */
+  k: number;
+  target?: string;
   moverId?: number;
   s?: number;
   offset?: number;
@@ -82,10 +91,35 @@ export interface IncidentFrame {
   angle: number;
 }
 
+/** An operator (see Person in people.ts): feet and heading in plan coordinates. */
+export interface PersonFrame {
+  id: number;
+  x: number;
+  y: number;
+  heading: number;
+  /** Speed, and distance walked so far (drives the steps). */
+  v: number;
+  walked: number;
+  /** 0 standing, 1 sitting. */
+  sit: number;
+  act: Act;
+  /** Finished trays in their hands. */
+  carry: number;
+}
+
 export interface Frame {
   t: number;
   scene: SceneState;
+  people: PersonFrame[];
+  /** The airlock door: 0 shut, 1 open. */
+  door: number;
+  /** The cart for finished trays, and how many are on it; null while it is out of the hall. */
+  cart: { x: number; y: number; heading: number; trays: number } | null;
   incidents: IncidentFrame[];
+  /** How many incidents have led to a stop, how many were put right before they did, and whether they happen by themselves. */
+  incidentStats: { stops: number; averted: number; natural: boolean };
+  /** Loop position of the belt's splice. */
+  splice: number;
   epochMs: number;
   machine: MachineState;
   speed: number;
@@ -101,8 +135,12 @@ export interface Frame {
    * and the label printed on it, 0..1 through an index turn, and which positions are working.
    */
   dial: { slots: number[]; labels: (string | null)[]; turn: number; roll: number; active: { load: boolean; label: boolean; inspect: boolean; eject: boolean } };
-  /** Seconds until each sub-line alarm (dial jam, label roll, orienter, destacker) is cleared, 0 when clear. */
+  /** Seconds of work left on each alarm (dial, label roll, orienter, destacker, belt), 0 when clear. */
   alarms: Record<AlarmId, number>;
+  /** What the operators are working on (see Call in people.ts); other stops wait for one. */
+  attended: string[];
+  /** Guard doors in order: 0 shut, to ±1 open (the sign is the half that is open, toward -x or +x). */
+  guards: number[];
   /** Spring base conveyor: part positions (loop coordinate) and each cup: 0 empty, 1 full, 2 filling. */
   distribution: { items: number[]; cups: number[] };
   /**
@@ -112,9 +150,10 @@ export interface Frame {
   cartridges: { used: number; changing: number; robot: RobotFrame; collets: [number, number][] };
   /**
    * Tray being filled, the trays on the conveyor ([position, pens, state 0 moving, 1 being checked
-   * by EM61, 2 good, 3 rejected]), and how many went onto the stack and into the reject rack.
+   * by EM61, 2 good, 3 rejected]), how many good ones have come off it and how many of those are
+   * still on the outfeed stack, and how many went into the reject rack.
    */
-  tray: { count: number; changing: number; line: [number, number, number][]; stacked: number; rejected: number; stack: number };
+  tray: { count: number; changing: number; line: [number, number, number][]; stacked: number; waiting: number; rejected: number; stack: number };
   batch: Batch | null;
   /** Applies to the next batch. */
   batchSettings: { size: number; autoNext: boolean };

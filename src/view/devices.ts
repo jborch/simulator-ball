@@ -3,12 +3,13 @@ import * as THREE from 'three';
 import type { FeederDef, LineConfig, PartType } from '../sim/config';
 import { gripRadius, heldLength, trayPocket } from '../sim/layout';
 import type { Frame, RobotFrame } from '../sim/protocol';
-import { M, RAIL_Y, type Reach, TABLE, cyl, label, local, mat, span } from './build';
+import { M, RAIL_Y, type Reach, TABLE, cyl, label, local, mat, repairText, span } from './build';
 import type { Models } from './models';
 import { StockInstances, batch, block, finish, gland, hardware, hose, plate, profile, round, visionCamera } from './hardware';
 import { contactPatch } from './hall';
 import { miniConveyor } from './conveyor';
 import { AssemblyView, HeldView, housingPart } from './movers';
+import { LooseHose, OilLeak } from './wear';
 import { BOWL, RAMP_R, dischargeAt, floorProfile, housingBowlLayout, laneAt, measureHousing } from './bowl';
 
 /** Ring light diffuser brightness: always on (as most are), and flashed while exposing. */
@@ -65,6 +66,9 @@ class ArmView {
   private readonly glandY: number;
   private readonly held: HeldView;
   private readonly fingers: THREE.Object3D[] = [];
+  /** Jaws and the part they hold, which hang askew when the gripper works loose. */
+  private readonly grip = new THREE.Group();
+  private hose: LooseHose | null = null;
 
   constructor(
     rMin: number,
@@ -154,7 +158,7 @@ class ArmView {
     } else {
       const jaws = new THREE.Group();
       jaws.rotation.y = Math.PI / 7;
-      this.column.add(jaws);
+      this.grip.add(jaws);
       const drive = new THREE.Group();
       drive.add(hardware('JawBody'));
       if (payload === 'cartridge') {
@@ -190,7 +194,8 @@ class ArmView {
     batch(head);
     this.column.add(head);
     this.held = new HeldView(cfg, models);
-    this.column.add(this.held.root);
+    this.grip.add(this.held.root);
+    this.column.add(this.grip);
     this.carriage.add(this.column);
     this.arm.add(this.carriage);
   }
@@ -200,7 +205,10 @@ class ArmView {
     this.column.userData.track = { cls: 'robot', id };
   }
 
-  update(r: RobotFrame): void {
+  /** `wear`: how far a loose hose and a loose gripper have developed on this arm. */
+  update(r: RobotFrame, wear: RobotWear, t: number): void {
+    this.grip.rotation.set(wear.gripper * 0.07, 0, wear.gripper * 0.2);
+    if (wear.hose > 0 || this.hose) (this.hose ??= new LooseHose(this.carriage)).update(wear.hose, this.glandY, r.z + 0.1, t);
     this.arm.position.x = r.a;
     this.carriage.position.z = -r.r;
     this.column.position.y = r.z;
@@ -226,6 +234,13 @@ class ArmView {
   }
 }
 
+export interface RobotWear {
+  hose: number;
+  oil: number;
+  gripper: number;
+}
+const SOUND: RobotWear = { hose: 0, oil: 0, gripper: 0 };
+
 /**
  * Cartesian robots on a single-sided gantry: a beam on two legs behind the station's equipment
  * (outer side), with one arm per robot cantilevered over the belt and travelling along the beam.
@@ -237,6 +252,9 @@ export class RobotView {
   readonly frame = new THREE.Group();
   private readonly arms: ArmView[];
   private readonly laser: THREE.Mesh | null = null;
+  private readonly oil: (OilLeak | null)[];
+  /** Front of the leg each arm's axis leaks down. */
+  private readonly legs: ConstructorParameters<typeof OilLeak>[1][];
 
   /**
    * `beamR`: where the beam and its legs stand, outside everything on the table below the robots.
@@ -251,6 +269,8 @@ export class RobotView {
     payloads: PartType[],
     withLaser: boolean,
     press = false,
+    /** The leg (the one toward -a or +a) its station's camera sees, where oil would run down. */
+    seen: -1 | 1 = 1,
   ) {
     const { aMin, aMax, rMin } = reach;
     const top = RAIL_Y + 0.02;
@@ -315,6 +335,12 @@ export class RobotView {
     frame.add(motor);
     batch(frame);
     this.group.add(frame);
+    this.oil = payloads.map(() => null);
+    this.legs = payloads.map((_, i) =>
+      press
+        ? { x: (aMin + aMax) / 2 + 0.002, z: -beamR - 0.0152, top: 0.275, foot: TABLE + 0.0016, width: 0.05 }
+        : { x: seen < 0 || (i === 0 && payloads.length > 1) ? aMin - 0.008 : aMax + 0.008, z: -beamR + 0.0203, top: top - 0.06, foot: TABLE + 0.0016, width: 0.04 },
+    );
     this.arms = payloads.map((payload) => {
       const arm = new ArmView(rMin, beamR, lowestTip, cfg, models, payload);
       this.group.add(arm.arm);
@@ -345,8 +371,11 @@ export class RobotView {
     this.arms.forEach((a, i) => a.tag(this.arms.length > 1 ? `${station}-${i + 1}` : station));
   }
 
-  update(robots: RobotFrame[], laser: boolean): void {
-    robots.forEach((r, i) => this.arms[i]?.update(r));
+  update(robots: RobotFrame[], laser: boolean, wear: RobotWear[] = [], t = 0): void {
+    robots.forEach((r, i) => this.arms[i]?.update(r, wear[i] ?? SOUND, t));
+    wear.forEach(({ oil }, i) => {
+      if (oil > 0 || this.oil[i]) (this.oil[i] ??= new OilLeak(this.group, this.legs[i])).update(oil);
+    });
     if (this.laser) this.laser.visible = laser;
   }
 }
@@ -585,6 +614,9 @@ export class FeederView {
   private readonly tag: HTMLElement;
   private readonly name: string;
   private lastT = 0;
+  private readonly trackY: number;
+  /** A part that has ridden up onto the others at the bowl's outlet. */
+  private readonly astray: THREE.Object3D;
   /** Inline check (EM10): ring light that flashes as a part passes the camera, and the chute count. */
   private readonly inline: { at: number; ring: THREE.MeshStandardMaterial; count: HTMLElement; id: string } | null = null;
 
@@ -599,6 +631,7 @@ export class FeederView {
     this.feederR = def.r ?? cfg.layout.feederR;
     // Parts queue on the track at the height the gripper takes them from.
     const trackY = def.pickZ - heldLength(cfg, parts);
+    this.trackY = trackY;
     const r0 = this.feederR - 0.02;
     const r1 = this.feederR + def.track;
 
@@ -702,6 +735,13 @@ export class FeederView {
       this.pool.push(o);
       this.group.add(o);
     }
+    this.astray = new THREE.Group();
+    const loose = make();
+    loose.position.y = -partLen / 2;
+    this.astray.add(loose);
+    this.astray.position.set(0, trackY + partLen + partR, -(r0 + 0.09));
+    this.astray.visible = false;
+    this.group.add(this.astray);
     if (def.part === 'housing') {
       const bowl = housingBowl(r1, trackY, this.bowlMat, models);
       this.bulk = bowl.stock;
@@ -882,7 +922,7 @@ export class FeederView {
     return { at: inline.at, ring, count: l.element, id: inline.id };
   }
 
-  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}): void {
+  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}, attended = false, crooked = 0): void {
     for (const { pin, at } of this.gates) {
       const clearance = items.reduce((gap, item) => Math.min(gap, Math.abs(item - at)), Infinity);
       const open = THREE.MathUtils.clamp((this.partRadius + 0.006 - clearance) / 0.003, 0, 1);
@@ -890,8 +930,15 @@ export class FeederView {
     }
     this.pool.forEach((o, i) => {
       o.visible = i < items.length;
-      if (o.visible) o.position.z = -(this.feederR + items[i]);
+      if (!o.visible) return;
+      o.position.z = -(this.feederR + items[i]);
+      // The parts ride up on each other and lean, more and more of them.
+      const lean = crooked * (i % 3 === 0 ? 1 : 0.55) * Math.min(1, 0.2 + items[i] * 20);
+      o.rotation.set(lean * (i % 2 ? 0.3 : -0.22), 0, lean * (i % 2 ? -0.16 : 0.2));
+      o.position.y = this.trackY + lean * (i % 2 ? 0.009 : 0.003);
     });
+    this.astray.visible = crooked > 0.25;
+    if (this.astray.visible) this.astray.rotation.set(Math.PI / 2 - 0.25 - 0.3 * (1 - crooked), 0.35 + 0.5 * crooked, 0.1);
     if (this.inline) {
       const { at, ring, count, id } = this.inline;
       ring.emissiveIntensity = items.some((x) => Math.abs(x - at) < 0.004) ? RING_FLASH : RING_IDLE;
@@ -902,7 +949,7 @@ export class FeederView {
     this.lastT = t;
     if (!jammed) this.bulk.rotation.y -= dt * 0.6;
     this.tag.classList.toggle('jam', jammed);
-    this.tag.textContent = jammed ? `${this.name}: JAM (${Math.ceil(jam)} s)` : this.name;
+    this.tag.textContent = jammed ? `${this.name}: JAM (${repairText(jam, attended)})` : this.name;
     const flash = jammed && Math.floor(t * 3) % 2 === 0;
     this.bowlMat.emissive.setHex(flash ? 0xc01818 : 0x000000);
     this.bowlMat.emissiveIntensity = flash ? 0.8 : 0;
@@ -1023,7 +1070,8 @@ export class TrayView {
       return l;
     };
     this.current = make();
-    this.line = [make(), make(), make()];
+    // As many as fit between the packing position and the end, when the stack there is full.
+    this.line = Array.from({ length: Math.floor((tl.end - t.a) / tl.pitch) + 1 }, make);
 
     // Destacker: four angle guides round a stack of empty trays above the conveyor, upstream of
     // the packing position, on a frame with the separating cylinders that let one tray down.
@@ -1098,9 +1146,9 @@ export class TrayView {
     this.group.add(name);
 
     // Outfeed stack (good trays) past the end, reject rack beside the end.
-    for (let k = 0; k < TrayView.STACK; k++) {
+    for (let k = 0; k < tl.room; k++) {
       const tr = models.tray.clone(true);
-      tr.position.copy(local(tl.end + 0.12, TABLE + k * 0.012, t.r));
+      tr.position.copy(local(tl.end + tl.stackAt, TABLE + k * 0.012, t.r));
       tr.visible = false;
       this.stacked.push(tr);
       this.group.add(tr);
@@ -1152,11 +1200,20 @@ export class TrayView {
     load.group.position.copy(local(a, this.trayY + dy, this.cfg.layout.tray.r));
   }
 
-  update(tray: Frame['tray'], t: number, refill = 0): void {
+  /** `alarm`: work left on an empty or jammed destacker; `crooked`: how far its stack is askew. */
+  update(tray: Frame['tray'], t: number, alarm: { refill: number; jam: number }, attended: boolean, crooked: number): void {
     // The destacker's stack goes down as trays are used; empty, it waits for the operator.
-    this.empties.forEach((e, i) => (e.visible = i < Math.min(tray.stack, TrayView.STACK)));
-    this.destacker.classList.toggle('jam', refill > 0);
-    this.destacker.textContent = refill > 0 ? `Destacker empty: refilling (${Math.ceil(refill)} s)` : `Destacker: ${tray.stack} trays`;
+    const { refill, jam } = alarm;
+    this.empties.forEach((e, i) => {
+      e.visible = i < Math.min(tray.stack, TrayView.STACK);
+      // Crooked trays turn and climb out of the guides, the upper ones most.
+      const up = crooked * ((i + 1) / TrayView.STACK);
+      e.rotation.set(0, up * 0.16 * (i % 2 ? 1 : 0.6), up * 0.3);
+      e.position.y = this.trayY + 0.03 + i * 0.012 + up * 0.014;
+    });
+    this.destacker.classList.toggle('jam', refill > 0 || jam > 0);
+    this.destacker.textContent =
+      refill > 0 ? `Destacker empty (${repairText(refill, attended)})` : jam > 0 ? `Destacker: tray stuck (${repairText(jam, attended)})` : `Destacker: ${tray.stack} trays`;
     const pack = this.cfg.layout.tray.a;
     const tl = this.cfg.trays;
     // During a change the destacker slides the next empty tray from under its stack into place.
@@ -1173,11 +1230,11 @@ export class TrayView {
       load.fill(tr[1]);
     });
     this.ring.emissiveIntensity = tray.line.some((x) => x[2] === 1) && Math.floor(t * 8) % 2 === 0 ? RING_FLASH : RING_IDLE;
-    // The stack shows up to a handful of trays, the top one full.
-    const n = Math.min(tray.stacked, TrayView.STACK);
+    // The stack waiting to be collected, the top tray showing its pens.
+    const n = tray.waiting;
     this.stacked.forEach((s, i) => (s.visible = i < n - 1));
     this.top.group.visible = n > 0;
-    this.top.group.position.copy(local(tl.end + 0.12, TABLE + Math.max(0, n - 1) * 0.012, this.cfg.layout.tray.r));
+    this.top.group.position.copy(local(tl.end + tl.stackAt, TABLE + Math.max(0, n - 1) * 0.012, this.cfg.layout.tray.r));
     this.top.fill(this.cfg.traySize);
     this.outLabel.textContent = `Trays out: ${tray.stacked}`;
     this.rackLabel.textContent = `${tl.check.id} rejects: ${tray.rejected}`;

@@ -158,8 +158,9 @@ export interface MoverLook {
   hide?: PartType[];
   /** Pen leaning in its fixture, forward or back along the belt (rad). */
   tilt?: number;
-  /** The mover itself skewed on the belt (rad), as when jammed. */
+  /** The mover itself skewed on the belt (rad), as when jammed, and leaning to one side (rad). */
   skew?: number;
+  lean?: number;
 }
 
 /** Placeholders the carrier template is merged with, swapped per carrier for its own plates and lights. */
@@ -280,7 +281,7 @@ export class MoverView {
   update(f: MoverFrame, p: Pose, height: number): void {
     this.root.position.set(p.x, height, -p.y);
     const look = this.look;
-    this.root.rotation.y = p.heading + (look?.skew ?? 0);
+    this.root.rotation.set(look?.lean ?? 0, p.heading + (look?.skew ?? 0), 0, 'YXZ');
     this.shadow.position.set(this.root.position.x, height + 0.0004, this.root.position.z);
     this.shadow.rotation.y = this.root.rotation.y;
     for (const led of this.leds) led.material = LED[f.status];

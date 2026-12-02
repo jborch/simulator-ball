@@ -137,8 +137,9 @@ export function recordCycle(s: SimState, cfg: LineConfig, i: number, result: Cyc
       if (result.snap) {
         const { snap } = result;
         const item = def.logOnSource && sourceIds.length > 0 ? sourceIds.at(-1)!.id : pen;
-        const start = s.epochMs + snap.end * 1000 - (snap.force.length - 1) * snap.interval;
-        emit(s, { kind: 'series', process, scopedId: item, start, interval: snap.interval, values: { Force: snap.force, Displacement: snap.displacement }, startEvent: SNAP_START });
+        const pauses = snap.pauses.map(([after, still]): [number, number] => [after * 1000, still * 1000]);
+        const start = s.epochMs + snap.end * 1000 - (snap.force.length - 1) * snap.interval - pauses.reduce((n, [, still]) => n + still, 0);
+        emit(s, { kind: 'series', process, scopedId: item, start, interval: snap.interval, ...(pauses.length ? { pauses } : {}), values: { Force: snap.force, Displacement: snap.displacement }, startEvent: SNAP_START });
       }
       for (const m of merges) emit(s, m);
       return tag;

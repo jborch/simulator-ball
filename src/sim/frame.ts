@@ -1,8 +1,10 @@
 // Builds the compact per-frame view of the state that clients render (~30 Hz).
 import type { LineConfig } from './config';
+import { CART } from './floor';
+import { zones } from './guards';
 import type { Frame, RobotFrame, StationFrame } from './protocol';
 import { tubSize } from './cartridges';
-import type { CartridgeCell, Dial, Orienter, PlantStation, Robot, SimState } from './types';
+import type { CartridgeCell, Dial, Orienter, PlantState, PlantStation, Robot, SimState } from './types';
 
 /**
  * Positions go out to 0.1 mm and speeds to 1 mm/s: far finer than anyone can see, and it keeps
@@ -35,9 +37,9 @@ function orienterProgress(cfg: LineConfig, o: Orienter): number {
 }
 
 /** The dial's housings by position, with what is printed on them, and what each position is doing. */
-function dialFrame(cfg: LineConfig, d: Dial): Frame['dial'] {
+function dialFrame(cfg: LineConfig, d: Dial, still: boolean): Frame['dial'] {
   const state = (x: Dial['slots'][number]) => (!x ? 0 : x.ok === false ? 4 : x.inspected ? 3 : x.label ? 2 : 1);
-  const running = (op: keyof Dial['jobs']) => d.jobs[op] !== null && d.jobs[op] !== 'done';
+  const running = (op: keyof Dial['jobs']) => !still && d.jobs[op] !== null && d.jobs[op] !== 'done';
   return {
     slots: d.slots.map(state),
     labels: d.slots.map((x) => x?.label ?? null),
@@ -58,31 +60,66 @@ function cartridgeFrame(cfg: LineConfig, c: CartridgeCell): Frame['cartridges'] 
   };
 }
 
+/** Work left on the robot an operator is repairing, else on the one that needs most. */
+function stationFault(cfg: LineConfig, p: PlantState, i: number): number {
+  const { robots } = p.stations[i];
+  const k = robots.findIndex((r, n) => r.fault > 0 && p.attended.includes(cfg.stations[i].robots![n].id));
+  return k >= 0 ? robots[k].fault : Math.max(0, ...robots.map((r) => r.fault));
+}
+
+/** The cart: in its place, or in front of whoever pushes it. */
+function cartFrame(s: SimState): Frame['cart'] {
+  const { cart, list } = s.people;
+  const by = list.find((p) => p.push);
+  if (cart.at === 'out') return null;
+  const at = by ?? { ...CART.stand, heading: -Math.PI / 2 };
+  return { x: r3(at.x + CART.ahead * Math.cos(at.heading)), y: r3(at.y + CART.ahead * Math.sin(at.heading)), heading: r3(at.heading), trays: cart.trays };
+}
+
 export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   const { plant, plc, mes } = s;
+  const zone = zones(cfg);
   const stations: StationFrame[] = plc.stations.map((st, i) => {
     const ps = plant.stations[i];
+    const open = plant.guards[zone.stations[i].door].k > 0;
     return {
       id: st.id,
-      status: st.status,
+      // The guard is shown as it is, also while the PLC isn't scanning the stations (E-stop).
+      status: open && ps.robots.length && !ps.robots.some((r) => r.fault > 0) ? 'doorOpen' : st.status,
       gateClosed: ps.gateClosed,
       moverId: st.moverId,
       progress: cameraProgress(cfg, ps, i),
       robots: ps.robots.map(robotFrame),
-      fault: Math.max(0, ...ps.robots.map((r) => r.fault)),
-      laser: ps.laser !== null,
+      fault: stationFault(cfg, plant, i),
+      laser: ps.laser !== null && !open,
       scrap: plant.scrap[st.id] ?? 0,
     };
   });
   return {
     t: plant.t,
     scene: { ...s.scene },
-    incidents: plant.incidents.list.map(({ t: _t, left: _left, ...rest }) => ({
+    people: s.people.list.map((p) => ({
+      id: p.id,
+      x: r3(p.x),
+      y: r3(p.y),
+      heading: r3(p.heading),
+      v: r3(p.v),
+      walked: r3(p.walked),
+      sit: r3(p.sit),
+      act: p.act,
+      carry: p.carry,
+    })),
+    door: r3(s.people.door),
+    cart: cartFrame(s),
+    incidents: plant.incidents.list.map(({ t: _t, growth: _g, breaks: _b, work: _w, stop: _stop, seen: _seen, still: _still, pen: _pen, ...rest }) => ({
       ...rest,
+      k: r3(rest.k),
       ...(rest.s !== undefined ? { s: mm(rest.s) } : {}),
       ...(rest.offset !== undefined ? { offset: mm(rest.offset) } : {}),
       angle: r3(rest.angle),
     })),
+    incidentStats: { stops: plant.incidents.stops, averted: plant.incidents.averted, natural: plant.incidents.natural },
+    splice: mm(plant.splice),
     epochMs: s.epochMs,
     machine: plc.machine,
     speed: plant.speed,
@@ -102,8 +139,10 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     stations,
     feeders: plant.feeders.map((f) => ({ id: f.id, items: f.items.map((it) => mm(it.x)), jam: f.jam })),
     orienter: { phase: plant.orienter.phase, progress: orienterProgress(cfg, plant.orienter) },
-    dial: dialFrame(cfg, plant.dial),
+    dial: dialFrame(cfg, plant.dial, plant.guards[zone.dial].k > 0),
     alarms: { ...plant.alarms },
+    attended: [...plant.attended],
+    guards: plant.guards.map((g) => r3(g.k * g.leaf)),
     distribution: { items: plant.distribution.items.map((it) => mm(it.x)), cups: plant.distribution.cups.map((c) => (c.full ? 1 : c.filling > 0 ? 2 : 0)) },
     cartridges: cartridgeFrame(cfg, plant.cartridges),
     tray: {
@@ -112,6 +151,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       // Trays on the conveyor: [position, pens, state 0 moving, 1 being checked, 2 good, 3 rejected].
       line: plant.trayLine.trays.map((t) => [mm(t.x), t.count, t.phase === 'checking' ? 1 : t.ok === null ? 0 : t.ok ? 2 : 3]),
       stacked: plant.trayLine.stacked,
+      waiting: plant.trayLine.waiting,
       stack: plant.tray.stack,
       rejected: plant.trayLine.rejected,
     },

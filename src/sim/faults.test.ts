@@ -20,11 +20,26 @@ function collect(s: Simulation, seconds: number, each?: () => void, step = 0.1):
   return out;
 }
 
+/**
+ * Runs until a stop has been cleared (`left` is down to 0) and returns the events up to then. `each`
+ * runs only while it is up. An operator has to walk over first, so it takes longer than the repair.
+ */
+function untilCleared(s: Simulation, left: () => number, each?: () => void, step = 0.1): SimEvent[] {
+  const out: SimEvent[] = [];
+  for (let t = 0; left() > 0; t += step) {
+    if (t > 200) throw new Error('the stop was never cleared');
+    each?.();
+    out.push(...s.drainEvents());
+    s.advance(step);
+  }
+  return out;
+}
+
 const idx = (id: string) => LINE.stations.findIndex((d) => d.id === id);
 const stationEvents = (es: SimEvent[]) => es.filter((e): e is StationEvent => e.kind === 'station');
 
 describe('faults', () => {
-  test('an injected robot fault freezes the station, holds its mover and clears after the repair time', () => {
+  test('an injected robot fault freezes the station, holds its mover and clears once an operator has repaired it', () => {
     const s = sim();
     s.advance(60);
     expect(s.command({ type: 'fault', target: 'EM11-SPRING' })).toBe(true);
@@ -35,11 +50,13 @@ describe('faults', () => {
 
     const goodBefore = s.state.mes.good;
     let faultStatus = 0;
-    const es = collect(s, repair - 1, () => {
+    const from = s.state.plant.t;
+    const es = untilCleared(s, () => robot.fault, () => {
       if (s.state.plc.stations[idx('EM11')].status === 'fault') faultStatus++;
     });
     expect(faultStatus).toBeGreaterThan(0);
-    expect(robot.fault).toBeGreaterThan(0);
+    // The walk over comes on top of the repair.
+    expect(s.state.plant.t - from).toBeGreaterThan(repair + 2);
     // Downstream drains while the queue builds behind EM11; the machine itself keeps running.
     expect(s.state.plc.machine).toBe('Execute');
     expect(stationEvents(es).map((e) => e.message)).toContain('Axis fault (EM11-SPRING): operator called');
@@ -57,12 +74,16 @@ describe('faults', () => {
     s.command({ type: 'fault', target: 'bodies' });
     const feeder = s.state.plant.feeders.find((f) => f.id === 'bodies')!;
     const fedAtJam = feeder.fed;
+    // Nobody comes for a while: the station uses up what is on the track.
+    const crew = s.state.people.list;
+    s.state.people.list = [];
     let starved = false;
-    const es = collect(s, feeder.jam - 0.5, () => {
+    const es = collect(s, 30, () => {
       if (s.state.plc.stations[idx('EM11')].status === 'starved') starved = true;
     });
-    expect(feeder.fed).toBe(fedAtJam);
     expect(starved).toBe(true);
+    s.state.people.list = crew;
+    es.push(...untilCleared(s, () => feeder.jam, () => expect(feeder.fed).toBe(fedAtJam)));
     expect(stationEvents(es).some((e) => e.message.startsWith('Feeder jam (bodies)'))).toBe(true);
     collect(s, 10);
     expect(feeder.fed).toBeGreaterThan(fedAtJam);
@@ -162,14 +183,12 @@ describe('sub-line faults', () => {
     s.advance(60);
     expect(s.command({ type: 'fault', target: 'EM30-DIAL' })).toBe(true);
     const d = s.state.plant.dial;
-    const repair = s.state.plant.alarms.dialJam;
     // The dial doesn't turn (EM40's robot may still take the housing already at the unload position).
     const unload = LINE.dial.positions.unload;
     const dialState = () => JSON.stringify(d.slots.map((x, i) => (i === unload ? '-' : (x?.uid ?? null)))) + d.phase + d.turn;
     const before = dialState();
     s.drainEvents();
-    const es = collect(s, repair - 0.5);
-    expect(dialState()).toBe(before);
+    const es = untilCleared(s, () => s.state.plant.alarms.dialJam, () => expect(dialState()).toBe(before));
     const jam = stationEvents(es).find((e) => e.code === 'dialJam')!;
     expect(jam.process).toBe(`${LINE.id}-UN02-EM30`);
     const after = collect(s, 10);
@@ -205,8 +224,7 @@ describe('sub-line faults', () => {
     const o = s.state.plant.orienter;
     s.advance(0.02);
     const before = JSON.stringify(o);
-    const es = collect(s, s.state.plant.alarms.orienter - 0.5);
-    expect(JSON.stringify(o)).toBe(before);
+    const es = untilCleared(s, () => s.state.plant.alarms.orienter, () => expect(JSON.stringify(o)).toBe(before));
     expect(stationEvents(es).find((e) => e.code === 'orienterFault')!.process).toBe(`${LINE.id}-UN01-EM13`);
     // Nothing checked after the fault (a part finished as it came may still be recorded).
     expect(es.some((e) => e.kind === 'processed' && e.process.endsWith('EM13') && e.to > at + 20)).toBe(false);
@@ -258,7 +276,7 @@ describe('sub-line faults', () => {
     expect(s.command({ type: 'fault', target: 'EM14B-OVERLOAD' })).toBe(true);
     const robot = s.state.plant.stations[idx('EM14B')].robots[0];
     expect(robot.faultKind).toBe('overload');
-    const es = collect(s, robot.fault + 2);
+    const es = [...untilCleared(s, () => robot.fault), ...collect(s, 2)];
     const msgs = stationEvents(es).map((e) => e.message);
     expect(msgs).toContain('Press overload: operator called');
     expect(msgs).toContain('Press overload cleared');
@@ -275,8 +293,7 @@ describe('sub-line faults', () => {
     expect(job && job !== 'done').toBe(true);
     s.drainEvents();
     expect(s.command({ type: 'fault', target: 'EM31-ROLL' })).toBe(true);
-    const change = p.alarms.labelRoll;
-    const es = collect(s, change - 0.5, () => expect(p.dial.roll).toBeGreaterThanOrEqual(0));
+    const es = untilCleared(s, () => p.alarms.labelRoll, () => expect(p.dial.roll).toBeGreaterThanOrEqual(0));
     expect(es.some((e) => e.kind === 'processed' && e.process.endsWith('EM31'))).toBe(false);
     const after = collect(s, 20);
     expect(p.dial.roll).toBe(s.cfg.faults.labelRoll);
@@ -285,8 +302,7 @@ describe('sub-line faults', () => {
     // The destacker: while it is being refilled no tray goes out.
     expect(s.command({ type: 'fault', target: 'EM60-DESTACKER' })).toBe(true);
     const out = p.traysOut;
-    collect(s, p.alarms.destacker - 0.5);
-    expect(p.traysOut).toBe(out);
+    untilCleared(s, () => p.alarms.destacker, () => expect(p.traysOut).toBe(out));
   }, 60_000);
 
   test('a robot already stopped refuses a second injected fault, so its report stays right', () => {
@@ -298,7 +314,7 @@ describe('sub-line faults', () => {
     expect(s.command({ type: 'fault', target: 'EM14B' })).toBe(false);
     const robot = s.state.plant.stations[idx('EM14B')].robots[0];
     expect(robot.faultKind).toBe('axis');
-    const es = collect(s, robot.fault + 2);
+    const es = [...untilCleared(s, () => robot.fault), ...collect(s, 2)];
     const codes = stationEvents(es).filter((e) => e.process.endsWith('EM14B')).map((e) => e.code);
     expect(codes).toEqual(['axisFault', 'axisFaultCleared']);
   }, 60_000);

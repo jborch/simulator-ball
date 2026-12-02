@@ -1,5 +1,6 @@
 // Small helpers shared by the PLC, the command handler and MES record building.
 import type { LineConfig, RobotDef, StationDef, Step, SubProcessDef } from './config';
+import type { GuardDoorDef } from './guards';
 import type { MachineState, SimEvent, SimState } from './types';
 
 /** Wall-clock time (ms) of the current sim time. */
@@ -43,6 +44,11 @@ export function sourceProcessId(cfg: LineConfig, _def: StationDef, robot: RobotD
 export function feederId(cfg: LineConfig, id: string): string {
   const f = cfg.feeders.find((x) => x.id === id)!;
   return `${unitId(cfg, f.unit)}-${id.toUpperCase()}`;
+}
+
+/** Guard door device id, e.g. "L07-UN01-DOOR1". */
+export function doorDeviceId(cfg: LineConfig, door: Pick<GuardDoorDef, 'id' | 'unit'>): string {
+  return `${unitId(cfg, door.unit)}-${door.id}`;
 }
 
 /** Tray packing at the unload station: pens are merged into the tray here. */

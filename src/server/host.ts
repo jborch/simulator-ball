@@ -5,15 +5,21 @@ import { CatchAiApi } from '../catchai/api';
 import { Reporter, type ReporterStatus } from '../catchai/reporter';
 import { catalogue } from '../catchai/catalogue';
 import type { CameraObject, Command, ToClient } from '../sim/protocol';
+import { doorStates } from '../sim/plc';
 import { Simulation } from '../sim/simulation';
-import { type Incident, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
-import type { Lighting, SimEvent } from '../sim/types';
+import { type IncidentChange, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
+import type { SceneState, SimEvent } from '../sim/types';
 
 export interface HostOptions {
   seed?: number;
-  /** Scene seed and lighting (SCENE_SEED, SCENE_LIGHTING). Default: a new seed every run, daylight. */
-  scene?: { seed?: number; lighting?: Lighting };
-  /** Called when a visible incident starts or ends: the ground truth for vision tests. */
+  /**
+   * Scene seed, shift and lighting (SCENE_SEED, SCENE_SHIFT, SCENE_LIGHTING). Default: a new seed
+   * every run, the shift by the server's clock, and lighting that follows the shift.
+   */
+  scene?: { seed?: number; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode'] };
+  /** Visible incidents also happen by themselves (INCIDENTS). Default: yes. */
+  incidents?: boolean;
+  /** Called when a visible incident starts, develops, stops the line or ends: the ground truth for vision tests. */
   onIncident?: (record: IncidentRecord) => void;
   /** `noAuth`: the CATCH.AI server has authentication off, so no API key is needed. */
   /** `timeOffsetHours`: report every time this many hours earlier (CATCHAI_TIME_OFFSET_HOURS). */
@@ -36,13 +42,25 @@ export interface Viewer {
 const encode = (msg: ToClient) => JSON.stringify(msg);
 
 export interface IncidentRecord {
-  event: 'start' | 'end';
+  event: IncidentChange['event'];
   /** Wall-clock time (ISO 8601), to match against camera recordings. */
   time: string;
   id: number;
   kind: IncidentKind;
   station: string;
   moverId?: number;
+  /** The robot or feeder it is on, or 'label', 'destacker' or 'belt'. */
+  target?: string;
+  /** Where it is on the belt now (loop position, m), for what goes round with it. */
+  position?: number;
+  /** Gradual ones: how far it has developed, 0..1. */
+  severity?: number;
+  /** Seconds since it started. */
+  after?: number;
+  /** stop: what it has stopped (a robot, feeder or alarm, or `jam-<mover>`). */
+  stop?: string;
+  /** end: `fixed` before it stopped anything, `repaired` after it had, or `gone` with its pen. */
+  how?: IncidentChange['how'];
 }
 
 /** If the host stalls longer than this, skip ahead instead of replaying the gap. */
@@ -64,15 +82,23 @@ export class LineHost {
   private last = 0;
   private lastFrame = 0;
   private loggedProblem: string | null = null;
-  /** Visible incidents in progress, to log when they start and end. */
-  private incidents = new Map<number, Incident>();
+  /** The shift last logged. */
+  private shift: SceneState['shift'] | null = null;
 
   constructor(private readonly options: HostOptions = {}) {
     const sceneSeed = options.scene?.seed ?? Math.floor(Math.random() * 0xffffffff);
-    this.sim = new Simulation({ seed: options.seed ?? Date.now() & 0x7fffffff, epochMs: Date.now(), sceneSeed, lighting: options.scene?.lighting });
+    this.sim = new Simulation({
+      seed: options.seed ?? Date.now() & 0x7fffffff,
+      epochMs: Date.now(),
+      sceneSeed,
+      shift: options.scene?.shift,
+      lighting: options.scene?.lighting ?? 'shift',
+      localOffsetMs: -new Date().getTimezoneOffset() * 60_000,
+      incidents: options.incidents,
+    });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
-    this.log(`scene: seed ${this.sim.state.scene.seed}, ${this.sim.state.scene.lighting} lighting`);
+    this.logScene();
     this.sim.command({ type: 'start' }, 'system');
     if (options.catchai?.enabled) this.setReporting(true);
   }
@@ -83,6 +109,7 @@ export class LineHost {
     this.timers.push(
       setInterval(() => this.step(performance.now()), this.opts.stepMs),
       setInterval(() => {
+        this.syncClock();
         void this.reporter?.tick();
         const status = this.reportingStatus();
         this.logProblem(status);
@@ -97,11 +124,23 @@ export class LineHost {
     this.reporter?.stop();
   }
 
+  /**
+   * Keeps the hall's clock on local time: the sim falls behind when the host stalls or the computer
+   * sleeps, and summer time starts and ends. Small differences are left, so the clock never goes back
+   * over a change of shift. Public for tests.
+   */
+  syncClock(now = new Date()): void {
+    const { epochMs, plant, scene } = this.sim.state;
+    const offset = now.getTime() - now.getTimezoneOffset() * 60_000 - (epochMs + plant.t * 1000);
+    if (Math.abs(offset - scene.localOffsetMs) > 2000) scene.localOffsetMs = offset;
+  }
+
   /** Advances to `now` (ms, performance clock) and streams what happened. Public for tests. */
   step(now: number): void {
     this.sim.advance(Math.min((now - this.last) / 1000, MAX_CATCH_UP_S));
     this.last = now;
     this.trackIncidents();
+    if (this.sim.state.scene.shift !== this.shift) this.logScene();
     const events = this.sim.drainEvents();
     if (events.length > 0) {
       this.reporter?.push(events);
@@ -136,37 +175,43 @@ export class LineHost {
 
   command(command: Command, origin: string): void {
     const accepted = this.sim.command(command, origin);
-    if (command.type === 'scene' && accepted) {
-      const sc = this.sim.state.scene;
-      this.log(`scene: seed ${sc.seed}, ${sc.lighting} lighting (from ${origin})`);
-    }
+    if (command.type === 'scene' && accepted) this.logScene(origin);
     if (command.type === 'incident') {
       if (accepted) this.trackIncidents();
       else this.log(`incident ${command.kind}${command.station ? ` near ${command.station}` : ''} from ${origin}: nothing suitable there now`);
     }
   }
 
-  /** Logs visible incidents that started or ended since the last call. */
+  /** Logs the surroundings, which change what the cameras see: at the start, on a command, and at each change of shift. */
+  private logScene(origin?: string): void {
+    const sc = this.sim.state.scene;
+    this.shift = sc.shift;
+    const lighting = sc.lightingMode === 'shift' ? 'lighting by shift' : `${sc.lightingMode} lighting`;
+    const shift = sc.shiftMode === 'clock' ? `${sc.shift} shift (by the clock)` : `${sc.shiftMode} shift`;
+    this.log(`scene: seed ${sc.seed}, ${shift}, ${lighting}${origin ? ` (from ${origin})` : ''}`);
+  }
+
+  /** Logs what has happened to the visible incidents since the last call. */
   private trackIncidents(): void {
-    const list = this.sim.state.plant.incidents.list;
-    const time = new Date(this.sim.state.epochMs + this.sim.state.plant.t * 1000).toISOString();
-    const record = (event: IncidentRecord['event'], x: Incident) => {
-      const r: IncidentRecord = { event, time, id: x.id, kind: x.kind, station: x.station, ...(x.moverId !== undefined ? { moverId: x.moverId } : {}) };
-      this.log(`incident #${x.id} ${event}: ${INCIDENT_TEXT[x.kind]} near ${x.station}${x.moverId !== undefined ? ` (mover ${x.moverId})` : ''}`);
-      this.options.onIncident?.(r);
-    };
-    for (const x of list) {
-      if (!this.incidents.has(x.id)) {
-        this.incidents.set(x.id, x);
-        record('start', x);
-      }
-    }
-    if (this.incidents.size === list.length) return;
-    const live = new Set(list.map((x) => x.id));
-    for (const [id, x] of this.incidents) {
-      if (live.has(id)) continue;
-      this.incidents.delete(id);
-      record('end', x);
+    for (const { event, t, incident: x, how, position } of this.sim.drainIncidents()) {
+      const after = Math.round((t - x.t) * 10) / 10;
+      const mover = x.moverId !== undefined && x.kind !== 'jam' ? ` (mover ${x.moverId})` : '';
+      const what = `incident #${x.id} ${event}: ${INCIDENT_TEXT[x.kind]} near ${x.station}${x.target ? ` (${x.target})` : mover}`;
+      this.log(`${what}${event === 'develop' ? `, ${Math.round(x.k * 100)} %` : event === 'stop' ? `, has stopped ${x.stop} after ${after} s` : event === 'end' ? `, ${how} after ${after} s` : ''}`);
+      this.options.onIncident?.({
+        event,
+        time: new Date(this.sim.state.epochMs + t * 1000).toISOString(),
+        id: x.id,
+        kind: x.kind,
+        station: x.station,
+        ...(x.moverId !== undefined ? { moverId: x.moverId } : {}),
+        ...(x.target !== undefined ? { target: x.target } : {}),
+        ...(position !== null ? { position: Math.round(position * 1000) / 1000 } : {}),
+        ...(x.growth > 0 ? { severity: Math.round(x.k * 100) / 100 } : {}),
+        ...(event !== 'start' ? { after } : {}),
+        ...(x.stop !== undefined ? { stop: x.stop } : {}),
+        ...(how ? { how } : {}),
+      });
     }
   }
 
@@ -188,6 +233,8 @@ export class LineHost {
       this.reporter = new Reporter(new CatchAiApi(cfg.url, cfg.apiKey), this.sim.cfg, batch && batch.state !== 'complete' ? batch : null, {
         timeOffsetMs: (cfg.timeOffsetHours ?? 0) * 3600_000,
       });
+      // So every door has a state from the start, not only once it is first opened.
+      this.reporter.push(doorStates(this.sim.state, this.sim.cfg));
       void this.reporter.tick();
     }
     this.log(`CATCH.AI reporting ${enabled ? `on (${cfg.url})` : 'off'}`);

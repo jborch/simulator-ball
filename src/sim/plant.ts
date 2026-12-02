@@ -5,14 +5,16 @@
 // beltRunning, ...).
 import { inspectMover, moverById } from './assembly';
 import type { LineConfig, MoverProfile } from './config';
-import { createAlarms, stepAlarms } from './alarms';
+import { createAlarms } from './alarms';
 import { createCartridgeCell, stepCartridgeCell } from './cartridges';
 import { createFeeder, nextFailure, stepFeeder } from './devices';
+import { stepRepairs } from './repairs';
 import { createTrayLine, stepTray, stepTrayLine } from './trays';
 import { type RngState, normal, random, uniform } from './rng';
 import { createRobot, stepRobot, toolClear } from './robot';
 import { createDial, stepDial } from './dial';
-import { createIncidents, isStuck, penSpace, stepIncidents } from './incidents';
+import { GUARD_DOORS, zones } from './guards';
+import { createIncidents, dragOf, isStuck, penSpace, stepIncidents } from './incidents';
 import { createDistribution, createOrienter, stepDistribution, stepOrienter } from './sublines';
 import { copyTag, emptyTag } from './tags';
 import { forward, trackLength } from './track';
@@ -91,6 +93,11 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     distribution: createDistribution(cfg),
     dial: createDial(cfg),
     alarms: createAlarms(),
+    attended: [],
+    guards: GUARD_DOORS.map(() => ({ k: 0, leaf: 1 as const })),
+    checks: [],
+    beltHeld: false,
+    splice: 0,
     // Reject bins of the loop stations, and the chutes of the sub-line inspections.
     bins: Object.fromEntries([
       ...cfg.stations.filter((d) => d.bin).map((d) => [d.bin!, 0]),
@@ -122,26 +129,33 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
   if (p.estop) {
     p.beltSpeed = 0;
   } else {
-    const target = p.beltRunning ? cfg.belt.speed * p.speed : 0;
+    const target = p.beltRunning && !p.beltHeld && p.alarms.belt === 0 ? cfg.belt.speed * p.speed : 0;
     p.beltSpeed = approach(p.beltSpeed, target, cfg.belt.accel * dt);
   }
+  p.splice = (p.splice + p.beltSpeed * dt) % L;
 
   moveMovers(p, cfg, L, dt);
   stepIncidents(p, cfg, dt);
+  stepRepairs(p, cfg, rng, dt);
   if (p.estop) return;
+  // Safety interlock: robots, the dial, the orienter and the tray line stand still behind an open
+  // guard door. (The belt, bowls and cameras are no danger to an operator and go on.)
+  const zone = zones(cfg);
+  const shut = (door: number) => p.guards[door].k === 0;
   p.stations.forEach((ps, i) => {
     stepReader(p, rng, ps, dt);
     if (ps.camera) stepCamera(p, cfg, rng, ps, dt);
     const def = cfg.stations[i];
+    if (!shut(zone.stations[i].door)) return;
     if (ps.laser) stepLaser(p, ps, dt);
     ps.robots.forEach((r, k) => stepRobot(p, cfg, rng, def, def.robots![k], r, dt));
   });
   p.feeders.forEach((f, i) => stepFeeder(p, f, cfg.feeders[i], cfg, rng, dt));
-  stepAlarms(p, cfg, dt);
-  stepOrienter(p, cfg, rng, dt);
+  if (shut(zone.orienter)) stepOrienter(p, cfg, rng, dt);
   stepDistribution(p, cfg, dt);
-  stepDial(p, cfg, rng, dt);
-  stepCartridgeCell(p, cfg, rng, dt);
+  if (shut(zone.dial)) stepDial(p, cfg, rng, dt);
+  if (shut(zone.cartridges)) stepCartridgeCell(p, cfg, rng, dt);
+  if (!shut(zone.trays) || !shut(zone.outfeed)) return;
   const clear = (id: string) => p.stations.find((s) => s.id === id)!.robots.every((r) => toolClear(cfg, r));
   stepTray(p, cfg, rng, clear(cfg.layout.tray.station), dt);
   stepTrayLine(p, cfg, rng, dt);
@@ -168,7 +182,7 @@ function moveMovers(p: PlantState, cfg: LineConfig, L: number, dt: number): void
   for (let i = 0; i < n; i++) {
     const m = movers[i];
     // Belt drags the mover toward (slipped) belt speed, limited by pad friction.
-    const target = p.beltSpeed * (1 - m.profile.slip);
+    const target = p.beltSpeed * (1 - m.profile.slip - dragOf(p, m.id));
     m.v = approach(m.v, target, m.profile.mu * cfg.mover.gravity * dt);
     let ds = m.v * dt;
     if (isStuck(p, m.id)) {

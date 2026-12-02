@@ -27,8 +27,9 @@
 //                     distortion, flicker, shake and a slightly different mount on every run
 //
 // Scene and visible incidents (for testing vision; see src/sim/incidents.ts):
-//   SCENE_SEED        camera mounts, mover wear and people walking past (default: new each run)
-//   SCENE_LIGHTING    day, evening, night or dim (default day)
+//   SCENE_SEED        camera mounts and mover wear (default: new each run)
+//   SCENE_SHIFT       clock, day, evening or night (default clock: by the server's local time)
+//   SCENE_LIGHTING    shift, day, evening, night or dim (default shift: follows the shift)
 //   INCIDENT_LOG      append each visible incident's start and end to this file (JSON lines)
 //   MEDIAMTX_PATH     MediaMTX binary (default: vendor/mediamtx, fetched on npm install)
 //   FFMPEG_PATH       ffmpeg binary (default: the one from the ffmpeg-static package)
@@ -38,7 +39,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CATCHAI_URL } from '../catchai/api';
 import { CAMERAS, OVERVIEW } from '../view/cameras';
-import { LIGHTINGS, type Lighting } from '../sim/types';
+import { LIGHTINGS, type SceneState, SHIFTS } from '../sim/types';
 import { CameraStreams, parseCameraList, REALISTIC_BITRATE_KBPS, redact as redactUrl, STREAM } from './cameras';
 import { LineHost } from './host';
 import { createHttpServer, type HttpOptions } from './http';
@@ -71,12 +72,19 @@ const sceneSeed = env.SCENE_SEED ? Number(env.SCENE_SEED) : undefined;
 if (sceneSeed !== undefined && !(Number.isInteger(sceneSeed) && sceneSeed >= 0 && sceneSeed <= 0xffffffff)) {
   throw new Error(`SCENE_SEED must be a whole number from 0 to 4294967295, got "${env.SCENE_SEED}"`);
 }
-const lighting = env.SCENE_LIGHTING || undefined;
-if (lighting !== undefined && !(LIGHTINGS as string[]).includes(lighting)) throw new Error(`SCENE_LIGHTING must be one of ${LIGHTINGS.join(', ')}, got "${lighting}"`);
+function choice<T extends string>(name: string, allowed: T[]): T | undefined {
+  const v = env[name] || undefined;
+  if (v !== undefined && !(allowed as string[]).includes(v)) throw new Error(`${name} must be one of ${allowed.join(', ')}, got "${v}"`);
+  return v as T | undefined;
+}
+const shift = choice<SceneState['shiftMode']>('SCENE_SHIFT', ['clock', ...SHIFTS]);
+const lighting = choice<SceneState['lightingMode']>('SCENE_LIGHTING', ['shift', ...LIGHTINGS]);
+const incidents = choice('INCIDENTS', ['on', 'off']) !== 'off';
 const incidentLog = env.INCIDENT_LOG ? path.resolve(env.INCIDENT_LOG) : null;
 const host = new LineHost({
   catchai: { url: catchaiUrl, apiKey, noAuth, enabled: !!apiKey || noAuth, timeOffsetHours },
-  scene: { seed: sceneSeed, lighting: lighting as Lighting | undefined },
+  scene: { seed: sceneSeed, shift, lighting },
+  incidents,
   onIncident: incidentLog ? (r) => appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`)) : undefined,
   log,
 });
