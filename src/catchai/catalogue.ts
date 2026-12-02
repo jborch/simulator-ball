@@ -61,6 +61,12 @@ export const STATION_EVENTS: Record<StationCode, EventSpec> = {
   orienterFaultCleared: { Name: 'Orienter Fault Cleared', Severity: Severity.Info },
   destackerEmpty: { Name: 'Destacker Empty', Severity: Severity.Warning },
   destackerRefilled: { Name: 'Destacker Refilled', Severity: Severity.Info },
+  trayJam: { Name: 'Tray Jam', Severity: Severity.Error },
+  trayJamCleared: { Name: 'Tray Jam Cleared', Severity: Severity.Info },
+  beltFault: { Name: 'Belt Fault', Severity: Severity.Error },
+  beltFaultCleared: { Name: 'Belt Fault Cleared', Severity: Severity.Info },
+  moverJam: { Name: 'Mover Jam', Severity: Severity.Error },
+  moverJamCleared: { Name: 'Mover Jam Cleared', Severity: Severity.Info },
 };
 
 const itemType = (part: PartType) => part[0].toUpperCase() + part.slice(1);

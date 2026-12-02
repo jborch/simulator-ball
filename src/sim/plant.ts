@@ -14,7 +14,7 @@ import { type RngState, normal, random, uniform } from './rng';
 import { createRobot, stepRobot, toolClear } from './robot';
 import { createDial, stepDial } from './dial';
 import { GUARD_DOORS, zones } from './guards';
-import { createIncidents, isStuck, penSpace, stepIncidents } from './incidents';
+import { createIncidents, dragOf, isStuck, penSpace, stepIncidents } from './incidents';
 import { createDistribution, createOrienter, stepDistribution, stepOrienter } from './sublines';
 import { copyTag, emptyTag } from './tags';
 import { forward, trackLength } from './track';
@@ -95,6 +95,9 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     alarms: createAlarms(),
     attended: [],
     guards: GUARD_DOORS.map(() => ({ k: 0, leaf: 1 as const })),
+    checks: [],
+    beltHeld: false,
+    splice: 0,
     // Reject bins of the loop stations, and the chutes of the sub-line inspections.
     bins: Object.fromEntries([
       ...cfg.stations.filter((d) => d.bin).map((d) => [d.bin!, 0]),
@@ -126,9 +129,10 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
   if (p.estop) {
     p.beltSpeed = 0;
   } else {
-    const target = p.beltRunning ? cfg.belt.speed * p.speed : 0;
+    const target = p.beltRunning && !p.beltHeld && p.alarms.belt === 0 ? cfg.belt.speed * p.speed : 0;
     p.beltSpeed = approach(p.beltSpeed, target, cfg.belt.accel * dt);
   }
+  p.splice = (p.splice + p.beltSpeed * dt) % L;
 
   moveMovers(p, cfg, L, dt);
   stepIncidents(p, cfg, dt);
@@ -151,7 +155,7 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
   stepDistribution(p, cfg, dt);
   if (shut(zone.dial)) stepDial(p, cfg, rng, dt);
   if (shut(zone.cartridges)) stepCartridgeCell(p, cfg, rng, dt);
-  if (!shut(zone.trays)) return;
+  if (!shut(zone.trays) || !shut(zone.outfeed)) return;
   const clear = (id: string) => p.stations.find((s) => s.id === id)!.robots.every((r) => toolClear(cfg, r));
   stepTray(p, cfg, rng, clear(cfg.layout.tray.station), dt);
   stepTrayLine(p, cfg, rng, dt);
@@ -178,7 +182,7 @@ function moveMovers(p: PlantState, cfg: LineConfig, L: number, dt: number): void
   for (let i = 0; i < n; i++) {
     const m = movers[i];
     // Belt drags the mover toward (slipped) belt speed, limited by pad friction.
-    const target = p.beltSpeed * (1 - m.profile.slip);
+    const target = p.beltSpeed * (1 - m.profile.slip - dragOf(p, m.id));
     m.v = approach(m.v, target, m.profile.mu * cfg.mover.gravity * dt);
     let ds = m.v * dt;
     if (isStuck(p, m.id)) {

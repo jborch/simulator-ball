@@ -3,7 +3,7 @@
 import type { LineConfig } from './config';
 import { raise } from './alarms';
 import { repairTime } from './devices';
-import { injectIncident } from './incidents';
+import { checkStation, injectIncident } from './incidents';
 import { emit, now, setMachine, startBatch } from './machine';
 import { updateScene } from './people';
 import type { Command } from './protocol';
@@ -26,6 +26,8 @@ export const ACCEPTS: Record<Command['type'], MachineState[]> = {
   fault: ALL.filter((m) => m !== 'Aborted'),
   // Things that happen to the line whatever the machine is doing.
   incident: ALL,
+  incidents: ALL,
+  check: ALL,
   scene: ALL,
 };
 
@@ -41,6 +43,8 @@ function label(cmd: Command): string {
       return `inject fault on ${cmd.target}`;
     case 'endBatch':
       return 'end batch';
+    case 'check':
+      return `have a look at ${cmd.station}`;
     default:
       return cmd.type;
   }
@@ -93,7 +97,13 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
         accepted = injectFault(s, cfg, cmd.target);
         break;
       case 'incident':
-        accepted = injectIncident(s.plant, cfg, cmd.kind, cmd.station) !== null;
+        accepted = injectIncident(s.plant, cfg, cmd.kind, cmd.station, cmd.seconds) !== null;
+        break;
+      case 'incidents':
+        s.plant.incidents.natural = cmd.natural;
+        break;
+      case 'check':
+        accepted = checkStation(s.plant, cfg, cmd.station);
         break;
       case 'scene':
         if (cmd.shift) s.scene.shiftMode = cmd.shift;
@@ -104,7 +114,7 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
     }
   }
   // Incidents and the scene are invisible to the line's sensors and its MES: no event (the host logs them).
-  if (cmd.type === 'incident' || cmd.type === 'scene') return accepted;
+  if (cmd.type === 'incident' || cmd.type === 'incidents' || cmd.type === 'scene') return accepted;
   emit(s, { kind: 'command', command: label(cmd), origin, accepted, logged: now(s) });
   return accepted;
 }
@@ -116,6 +126,8 @@ export const SUBLINE_FAULTS: Record<string, string> = {
   'EM31-ROLL': 'EM31 label roll: empty',
   'EM00-PICK': 'EM00: drop the next cartridge',
   'EM60-DESTACKER': 'Tray destacker: empty',
+  'EM60-TRAYJAM': 'Tray destacker: tray stuck',
+  BELT: 'Belt: stopped',
 };
 
 /** Robots whose stroke can overload (EM14 presses): injected as "<robot>-OVERLOAD". */
@@ -143,6 +155,12 @@ function injectFault(s: SimState, cfg: LineConfig, target: string): boolean {
     case 'EM60-DESTACKER':
       p.tray.stack = 0;
       raise(p, cfg, s.rng, 'destacker');
+      return true;
+    case 'EM60-TRAYJAM':
+      raise(p, cfg, s.rng, 'trayJam');
+      return true;
+    case 'BELT':
+      raise(p, cfg, s.rng, 'belt');
       return true;
   }
   if (overloadTargets(cfg).includes(target)) {

@@ -79,10 +79,12 @@ function choice<T extends string>(name: string, allowed: T[]): T | undefined {
 }
 const shift = choice<SceneState['shiftMode']>('SCENE_SHIFT', ['clock', ...SHIFTS]);
 const lighting = choice<SceneState['lightingMode']>('SCENE_LIGHTING', ['shift', ...LIGHTINGS]);
+const incidents = choice('INCIDENTS', ['on', 'off']) !== 'off';
 const incidentLog = env.INCIDENT_LOG ? path.resolve(env.INCIDENT_LOG) : null;
 const host = new LineHost({
   catchai: { url: catchaiUrl, apiKey, noAuth, enabled: !!apiKey || noAuth, timeOffsetHours },
   scene: { seed: sceneSeed, shift, lighting },
+  incidents,
   onIncident: incidentLog ? (r) => appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`)) : undefined,
   log,
 });

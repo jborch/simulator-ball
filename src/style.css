@@ -297,7 +297,8 @@ button.danger:not(:disabled) {
   padding: 3px 6px;
 }
 
-.batch-ctl .chk {
+.batch-ctl .chk,
+#vision .chk {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -357,6 +358,7 @@ button.danger:not(:disabled) {
 #faults select,
 #vision select {
   flex: 1;
+  min-width: 0;
   font: inherit;
   color: var(--fg);
   background: #2b3038;

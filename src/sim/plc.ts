@@ -49,6 +49,7 @@ export function createPlc(cfg: LineConfig): PlcState {
     autoNext: cfg.batch.autoNext,
     jammed: {},
     alarms: {},
+    stuck: [],
     misses: 0,
     doors: GUARD_DOORS.map(() => null),
   };

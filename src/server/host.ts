@@ -7,7 +7,7 @@ import { catalogue } from '../catchai/catalogue';
 import type { CameraObject, Command, ToClient } from '../sim/protocol';
 import { doorStates } from '../sim/plc';
 import { Simulation } from '../sim/simulation';
-import { type Incident, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
+import { type IncidentChange, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
 import type { SceneState, SimEvent } from '../sim/types';
 
 export interface HostOptions {
@@ -17,7 +17,9 @@ export interface HostOptions {
    * every run, the shift by the server's clock, and lighting that follows the shift.
    */
   scene?: { seed?: number; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode'] };
-  /** Called when a visible incident starts or ends: the ground truth for vision tests. */
+  /** Visible incidents also happen by themselves (INCIDENTS). Default: yes. */
+  incidents?: boolean;
+  /** Called when a visible incident starts, develops, stops the line or ends: the ground truth for vision tests. */
   onIncident?: (record: IncidentRecord) => void;
   /** `noAuth`: the CATCH.AI server has authentication off, so no API key is needed. */
   /** `timeOffsetHours`: report every time this many hours earlier (CATCHAI_TIME_OFFSET_HOURS). */
@@ -40,13 +42,23 @@ export interface Viewer {
 const encode = (msg: ToClient) => JSON.stringify(msg);
 
 export interface IncidentRecord {
-  event: 'start' | 'end';
+  event: IncidentChange['event'];
   /** Wall-clock time (ISO 8601), to match against camera recordings. */
   time: string;
   id: number;
   kind: IncidentKind;
   station: string;
   moverId?: number;
+  /** The robot or feeder it is on, or 'label', 'destacker' or 'belt'. */
+  target?: string;
+  /** Gradual ones: how far it has developed, 0..1. */
+  severity?: number;
+  /** Seconds since it started. */
+  after?: number;
+  /** stop: what it has stopped (a robot, feeder or alarm, or `jam-<mover>`). */
+  stop?: string;
+  /** end: `fixed` before it stopped anything, `repaired` after it had, or `gone` with its pen. */
+  how?: IncidentChange['how'];
 }
 
 /** If the host stalls longer than this, skip ahead instead of replaying the gap. */
@@ -68,8 +80,6 @@ export class LineHost {
   private last = 0;
   private lastFrame = 0;
   private loggedProblem: string | null = null;
-  /** Visible incidents in progress, to log when they start and end. */
-  private incidents = new Map<number, Incident>();
   /** The shift last logged. */
   private shift: SceneState['shift'] | null = null;
 
@@ -82,6 +92,7 @@ export class LineHost {
       shift: options.scene?.shift,
       lighting: options.scene?.lighting ?? 'shift',
       localOffsetMs: -new Date().getTimezoneOffset() * 60_000,
+      incidents: options.incidents,
     });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
@@ -178,27 +189,26 @@ export class LineHost {
     this.log(`scene: seed ${sc.seed}, ${shift}, ${lighting}${origin ? ` (from ${origin})` : ''}`);
   }
 
-  /** Logs visible incidents that started or ended since the last call. */
+  /** Logs what has happened to the visible incidents since the last call. */
   private trackIncidents(): void {
-    const list = this.sim.state.plant.incidents.list;
-    const time = new Date(this.sim.state.epochMs + this.sim.state.plant.t * 1000).toISOString();
-    const record = (event: IncidentRecord['event'], x: Incident) => {
-      const r: IncidentRecord = { event, time, id: x.id, kind: x.kind, station: x.station, ...(x.moverId !== undefined ? { moverId: x.moverId } : {}) };
-      this.log(`incident #${x.id} ${event}: ${INCIDENT_TEXT[x.kind]} near ${x.station}${x.moverId !== undefined ? ` (mover ${x.moverId})` : ''}`);
-      this.options.onIncident?.(r);
-    };
-    for (const x of list) {
-      if (!this.incidents.has(x.id)) {
-        this.incidents.set(x.id, x);
-        record('start', x);
-      }
-    }
-    if (this.incidents.size === list.length) return;
-    const live = new Set(list.map((x) => x.id));
-    for (const [id, x] of this.incidents) {
-      if (live.has(id)) continue;
-      this.incidents.delete(id);
-      record('end', x);
+    for (const { event, t, incident: x, how } of this.sim.drainIncidents()) {
+      const after = Math.round((t - x.t) * 10) / 10;
+      const mover = x.moverId !== undefined && x.kind !== 'jam' ? ` (mover ${x.moverId})` : '';
+      const what = `incident #${x.id} ${event}: ${INCIDENT_TEXT[x.kind]} near ${x.station}${x.target ? ` (${x.target})` : mover}`;
+      this.log(`${what}${event === 'develop' ? `, ${Math.round(x.k * 100)} %` : event === 'stop' ? `, has stopped ${x.stop} after ${after} s` : event === 'end' ? `, ${how} after ${after} s` : ''}`);
+      this.options.onIncident?.({
+        event,
+        time: new Date(this.sim.state.epochMs + t * 1000).toISOString(),
+        id: x.id,
+        kind: x.kind,
+        station: x.station,
+        ...(x.moverId !== undefined ? { moverId: x.moverId } : {}),
+        ...(x.target !== undefined ? { target: x.target } : {}),
+        ...(x.growth > 0 ? { severity: Math.round(x.k * 100) / 100 } : {}),
+        ...(event !== 'start' ? { after } : {}),
+        ...(x.stop !== undefined ? { stop: x.stop } : {}),
+        ...(how ? { how } : {}),
+      });
     }
   }
 

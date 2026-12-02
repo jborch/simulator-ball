@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
 import type { Frame } from '../sim/protocol';
-import { pose, trackLength } from '../sim/track';
+import { forward, pose, trackLength } from '../sim/track';
 import { BELT_Y, BELT_W, M, RIB, lerp, mat, side, v3 } from './build';
 
 /** Radius of the belt's guide rails, which also sit this high (centre) above the belt. */
@@ -9,6 +9,11 @@ const RAIL_R = 0.005;
 import { CameraMountsView } from './cameramounts';
 /** Inner edge of each belt strand (offset from the belt centre line). */
 const STRAND_IN = 0.021;
+/** The belt's two strands, as offsets from its centre line. */
+const STRANDS: [number, number][] = [
+  [STRAND_IN, BELT_W / 2],
+  [-BELT_W / 2, -STRAND_IN],
+];
 import type { Sample } from './interp';
 import type { Models } from './models';
 import { MoverView } from './movers';
@@ -18,6 +23,7 @@ import { buildBases } from './bases';
 import { EnclosureView } from './enclosure';
 import { batch, block, finish, hardware, profile, round } from './hardware';
 import { beltTexture } from './textures';
+import { OpenSplice, wearOf } from './wear';
 
 export class LineView {
   readonly group = new THREE.Group();
@@ -31,6 +37,7 @@ export class LineView {
   private beltTravel = 0;
   /** Splice of the belt strands, carried round with the belt. */
   private readonly seam = new THREE.Group();
+  private openSplice: OpenSplice | null = null;
   private readonly L: number;
 
   constructor(
@@ -102,20 +109,14 @@ export class LineView {
     }
     // Twin belt strands under the carriers' edges; the stoppers rise in the channel between them.
     const beltMat = new THREE.MeshStandardMaterial({ map: this.beltTex, roughness: 0.62, metalness: 0.0, side: THREE.DoubleSide });
-    for (const [r0, r1] of [
-      [STRAND_IN, BELT_W / 2],
-      [-BELT_W / 2, -STRAND_IN],
-    ]) {
+    for (const [r0, r1] of STRANDS) {
       const belt = new THREE.Mesh(this.strip(r0, r1, BELT_Y - 0.002, n), beltMat);
       belt.receiveShadow = true;
       this.group.add(belt);
     }
     // Finger splice across each strand: a fine zig-zag joint line, barely lighter than the belt.
     const splice = new THREE.MeshStandardMaterial({ color: 0x34383a, roughness: 0.55 });
-    for (const [r0, r1] of [
-      [STRAND_IN, BELT_W / 2],
-      [-BELT_W / 2, -STRAND_IN],
-    ]) {
+    for (const [r0, r1] of STRANDS) {
       const n = 6;
       const w = (r1 - r0) / n;
       for (let k = 0; k < n; k++) {
@@ -203,15 +204,18 @@ export class LineView {
     return box;
   }
 
-  update(sample: Sample, fb: { moverS(sample: Sample, i: number): number }, dt: number): void {
+  update(sample: Sample, fb: { moverS(sample: Sample, i: number): number }): void {
     const f: Frame = sample.b;
     this.movers.forEach((mv, i) => mv.update(sample.a.movers[i], pose(this.cfg.track, fb.moverS(sample, i)), BELT_Y));
 
     this.enclosure.update(f.guards.map((k, i) => lerp(sample.a.guards[i], k, sample.alpha)));
-    this.beltTravel += f.beltSpeed * dt;
+    // The belt's splice travels round with it, and tells how far the belt has gone.
+    const at = sample.a.splice + forward(sample.a.splice, f.splice, this.L) * sample.alpha;
+    this.beltTravel += forward(this.beltTravel % this.L, at % this.L, this.L);
     this.beltTex.offset.y = -this.beltTravel / RIB;
-    // The belt's splice travels round with it.
-    const sp = pose(this.cfg.track, ((this.beltTravel % this.L) + this.L) % this.L);
+    const sp = pose(this.cfg.track, at % this.L);
+    const open = wearOf(sample.a, 'beltSplice', 'belt');
+    if (open > 0 || this.openSplice) (this.openSplice ??= new OpenSplice(this.seam, STRANDS)).update(open);
     this.seam.position.set(sp.x, BELT_Y - 0.0016, -sp.y);
     this.seam.rotation.y = sp.heading;
 

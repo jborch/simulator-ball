@@ -79,11 +79,14 @@ export interface Zones {
   /** Where each robot (by id), feeder and sub-line alarm is got at. */
   robots: Record<string, Access>;
   feeders: Record<string, Access>;
-  alarms: Record<AlarmId, Access>;
+  alarms: Record<Exclude<AlarmId, 'belt'>, Access>;
   orienter: number;
   dial: number;
   cartridges: number;
   trays: number;
+  /** The end of the tray line, where the trays are collected. */
+  outfeed: number;
+  collect: Access;
 }
 
 const cache = new WeakMap<LineConfig, Zones>();
@@ -103,6 +106,7 @@ export function zones(cfg: LineConfig): Zones {
   const dial = at(dialAt, cfg.dial.a);
   const trayAt = position(cfg.layout.tray.station);
   // A feeder stands behind the robot that picks from it, at the orienter, or at the housing dial.
+  const collect = at(trayAt, cfg.trays.end + cfg.trays.stackAt);
   const feeder = (f: LineConfig['feeders'][number]): Access => {
     const user = cfg.stations.flatMap((d) => (d.robots ?? []).map((r) => ({ d, r }))).find(({ r }) => r.source === f.id);
     if (f.id === cfg.orienter.feeder) return orienter;
@@ -112,11 +116,13 @@ export function zones(cfg: LineConfig): Zones {
     stations: cfg.stations.map((d) => at(d.s)),
     robots: Object.fromEntries(cfg.stations.flatMap((d) => (d.robots ?? []).map((r) => [r.id, at(d.s, r.home)]))),
     feeders: Object.fromEntries(cfg.feeders.map((f) => [f.id, feeder(f)])),
-    alarms: { dialJam: dial, labelRoll: dial, orienter, destacker: at(trayAt, cfg.trays.destack) },
+    alarms: { dialJam: dial, labelRoll: dial, orienter, destacker: at(trayAt, cfg.trays.destack), trayJam: at(trayAt, cfg.trays.destack) },
     orienter: orienter.door,
     dial: dial.door,
     cartridges: at(position(cfg.cartridges.station)).door,
     trays: at(trayAt).door,
+    outfeed: collect.door,
+    collect,
   };
   cache.set(cfg, z);
   return z;

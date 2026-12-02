@@ -8,6 +8,7 @@ import type { LineConfig, RobotDef, StationDef } from './config';
 import { repairTime } from './devices';
 import { dialPick, takeFromDial } from './dial';
 import { colletAtPick } from './cartridges';
+import { runsInto, wear } from './incidents';
 import { seatedTip, trayPocket } from './layout';
 import { type RngState, random } from './rng';
 import type { Distribution, Feeder, PlaceOp, PlantState, Robot, RobotJob, RobotStep } from './types';
@@ -237,6 +238,16 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
   }
   let finished = false;
 
+  // Coming down on a mover with something out of place on it, it may run into that.
+  if (!robot.stepStarted && (step.k === 'press' || (step.k === 'z' && step.to === 'mover'))) {
+    const repair = runsInto(p, cfg, rdef.id, rdef.step, robot.moverId);
+    if (repair > 0) {
+      robot.fault = repair;
+      robot.faultKind = rdef.step === 'springBase' ? 'overload' : 'axis';
+      return;
+    }
+  }
+
   switch (step.k) {
     case 'z':
       if (!robot.stepStarted) {
@@ -327,7 +338,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       robot.phase = 'grip';
       finished = timer(robot, cfg.robot.gripTime, dt);
       if (!finished) break;
-      if (step.to === 'mover') release(p, cfg, rng, def, robot);
+      if (step.to === 'mover') release(p, cfg, rng, def, rdef, robot);
       else drop(p, robot);
       robot.holding = null;
       break;
@@ -384,8 +395,10 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
 }
 
 /** Lets go of a part on the mover. A part that doesn't seat, or has nothing to go onto, is scrap. */
-function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, robot: Robot): void {
-  const misplaced = cfg.faults.enabled && random(rng) < cfg.faults.misplaceRate;
+function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, rdef: RobotDef, robot: Robot): void {
+  // A gripper well on its way to working loose lets more parts go askew.
+  const loose = 0.2 * Math.max(0, wear(p, 'looseGripper', rdef.id) - 0.5);
+  const misplaced = (cfg.faults.enabled && random(rng) < cfg.faults.misplaceRate) || (loose > 0 && random(p.incidents.rng) < loose);
   const label = robot.holding?.kind === 'part' ? robot.holding.label : undefined;
   const stroke = { duration: robot.pressTime, end: robot.pressEnd, pauses: robot.pressPauses };
   const result = misplaced || !robot.op ? null : placeOnMover(p, cfg, rng, def, robot.op, robot.moverId, label, stroke);

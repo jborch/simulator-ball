@@ -50,8 +50,18 @@ function parseCommand(c: unknown): Command | null {
     case 'incident': {
       if (!(INCIDENT_KINDS as readonly unknown[]).includes(c.kind)) return null;
       if (c.station !== undefined && (typeof c.station !== 'string' || c.station.length > MAX_TARGET)) return null;
-      return { type: 'incident', kind: c.kind as IncidentKind, ...(c.station ? { station: c.station as string } : {}) };
+      if (c.seconds !== undefined && !(finite(c.seconds) && c.seconds >= 10 && c.seconds <= 86_400)) return null;
+      return {
+        type: 'incident',
+        kind: c.kind as IncidentKind,
+        ...(c.station ? { station: c.station as string } : {}),
+        ...(c.seconds !== undefined ? { seconds: c.seconds as number } : {}),
+      };
     }
+    case 'incidents':
+      return typeof c.natural === 'boolean' ? { type: 'incidents', natural: c.natural } : null;
+    case 'check':
+      return typeof c.station === 'string' && c.station.length <= MAX_TARGET ? { type: 'check', station: c.station } : null;
     case 'scene': {
       if (c.lighting !== undefined && c.lighting !== 'shift' && !(LIGHTINGS as unknown[]).includes(c.lighting)) return null;
       if (c.shift !== undefined && c.shift !== 'clock' && !(SHIFTS as unknown[]).includes(c.shift)) return null;
@@ -64,6 +74,6 @@ function parseCommand(c: unknown): Command | null {
       };
     }
     default:
-      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'scene'> };
+      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'incidents' | 'check' | 'scene'> };
   }
 }

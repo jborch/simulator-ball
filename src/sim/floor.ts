@@ -46,6 +46,18 @@ export const BENCH_PLACES: readonly Spot[] = [
   { x: -7.95, y: -2.95 },
 ];
 
+/**
+ * The cart the finished trays are put on: where it stands, outside the aisle past the tray outfeed,
+ * and where people stand at it (facing -y). Whoever pushes it has it `ahead` of them. `inAirlock`:
+ * where they stop with it in the airlock, with room for nobody else.
+ */
+export const CART = {
+  stand: { x: -5.2, y: -3.35 } as Spot,
+  ahead: 0.62,
+  inAirlock: { x: DOOR.x, y: DOOR.wall + 1.05 } as Spot,
+  from: { x: DOOR.x, y: DOOR.wall + 1.62 } as Spot,
+} as const;
+
 /** Walkways: from the airlock door past the chairs, to the test bench, and the aisle round the line. */
 const NODES = {
   door: { x: DOOR.x, y: DOOR.wall },

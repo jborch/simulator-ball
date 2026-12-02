@@ -11,7 +11,7 @@ import { type RngState, normal } from './rng';
 import type { PlantState, SimState, TrayLine } from './types';
 
 export function createTrayLine(): TrayLine {
-  return { trays: [], stacked: 0, rejected: 0, results: [] };
+  return { trays: [], stacked: 0, rejected: 0, waiting: 0, results: [] };
 }
 
 /**
@@ -23,6 +23,8 @@ export function stepTray(p: PlantState, cfg: LineConfig, rng: RngState, toolClea
   const t = p.tray;
   const packAt = cfg.layout.tray.a;
   if (t.changing > 0) {
+    // A tray that hasn't come down straight is stuck until the operator has freed it.
+    if (p.alarms.trayJam > 0) return;
     t.changing -= dt;
     if (t.changing <= 0) t.changing = 0;
   } else if (t.discharge && t.count === 0) {
@@ -82,11 +84,14 @@ export function stepTrayLine(p: PlantState, cfg: LineConfig, rng: RngState, dt: 
       }
     }
   });
-  // At the end a good tray goes onto the stack, a rejected one into the rack.
+  // At the end a good tray goes onto the stack (if there is room), a rejected one into the rack.
   while (line.trays.length > 0 && line.trays[0].phase === 'out' && line.trays[0].x >= def.end) {
+    if (line.trays[0].ok && line.waiting >= def.room) break;
     const tr = line.trays.shift()!;
-    if (tr.ok) line.stacked++;
-    else line.rejected++;
+    if (tr.ok) {
+      line.stacked++;
+      line.waiting++;
+    } else line.rejected++;
   }
 }
 

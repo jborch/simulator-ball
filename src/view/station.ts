@@ -8,6 +8,7 @@ import { batch, block, finish, hardware, hose, plate, round, warning } from './h
 import { BinView, FeederView, InspectionView, RobotView, ScrapView, TrayView, finishedPen } from './devices';
 import type { Models } from './models';
 import { AssemblyView } from './movers';
+import { Debris, wearOf } from './wear';
 
 export class StationView {
   readonly group = new THREE.Group();
@@ -17,6 +18,7 @@ export class StationView {
   readonly feeders: FeederView[] = [];
   readonly tray: TrayView | null = null;
   readonly bin: BinView | null = null;
+  private debris: Debris | null = null;
   /** Head of the pallet stopper in the belt's centre channel. */
   private readonly pin: THREE.Object3D;
   private readonly lights: Record<LightColor, THREE.Mesh>;
@@ -24,7 +26,7 @@ export class StationView {
 
   constructor(
     readonly def: StationDef,
-    cfg: LineConfig,
+    private readonly cfg: LineConfig,
     models: Models,
   ) {
     const p = pose(cfg.track, def.s);
@@ -48,6 +50,8 @@ export class StationView {
         robots.map((r) => r.parts?.[0] ?? 'housing'),
         robots.some((r) => r.laser),
         def.group === 'EM14',
+        // At EM40 the housing bowl is in front of the other one.
+        robots.some((r) => r.source === 'dial') ? -1 : 1,
       );
       this.robot.tag(def.id);
       this.group.add(this.robot.group);
@@ -170,6 +174,17 @@ export class StationView {
     this.group.add(tagObj);
   }
 
+  /** Where a press's shavings gather: along the guide rails beside its mover, and round its cup. */
+  private debrisSpots(): ConstructorParameters<typeof Debris>[1] {
+    const d = this.cfg.distribution;
+    const cupY = d.cupZ - heldLength(this.cfg, ['springBase']);
+    return [
+      { a: -0.02, y: -0.007, r: -0.092, da: 0.1, dr: 0.009 },
+      { a: 0, y: cupY, r: d.cupR + 0.012, da: 0.02, dr: 0.03 },
+      { a: 0.03, y: -0.007, r: 0.092, da: 0.08, dr: 0.009 },
+    ];
+  }
+
   /** Parts a pen has by the time it reaches this station: everything placed upstream of it. */
   private static builtBefore(cfg: LineConfig, def: StationDef): PartType[] {
     const parts = cfg.stations.filter((d) => d.s < def.s).flatMap((d) => (d.robots ?? []).flatMap((r) => (r.source ? (r.parts ?? []) : [])));
@@ -243,16 +258,29 @@ export class StationView {
     const f = fa.stations[index];
     for (const feeder of this.feeders) {
       const fd = fa.feeders.find((x) => x.id === feeder.id);
-      feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, fa.counters.bins, fa.attended.includes(feeder.id));
+      feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, fa.counters.bins, fa.attended.includes(feeder.id), wearOf(fa, 'crookedPart', feeder.id));
     }
-    this.tray?.update(fa.tray, t, fa.alarms.destacker, fa.attended.includes('destacker'));
+    this.tray?.update(
+      fa.tray,
+      t,
+      { refill: fa.alarms.destacker, jam: fa.alarms.trayJam },
+      fa.attended.includes('destacker') || fa.attended.includes('trayJam'),
+      wearOf(fa, 'trayStack', 'destacker'),
+    );
+    const debris = this.def.group === 'EM14' ? wearOf(fa, 'debris', this.def.id) : 0;
+    if (debris > 0 || this.debris) (this.debris ??= new Debris(this.group, this.debrisSpots())).update(debris);
     this.bin?.setCount(fa.counters.bins[this.def.bin!] ?? 0);
     this.scrap.setCount(f.scrap);
 
     this.inspection?.update(f.progress !== null, t);
     const rb = fb.stations[index].robots;
     if (this.robot && f.robots.length === rb.length) {
-      this.robot.update(f.robots.map((ra, k) => ({ ...ra, a: lerp(ra.a, rb[k].a, alpha), r: lerp(ra.r, rb[k].r, alpha), z: lerp(ra.z, rb[k].z, alpha) })), f.laser);
+      this.robot.update(
+        f.robots.map((ra, k) => ({ ...ra, a: lerp(ra.a, rb[k].a, alpha), r: lerp(ra.r, rb[k].r, alpha), z: lerp(ra.z, rb[k].z, alpha) })),
+        f.laser,
+        this.def.robots!.map(({ id }) => ({ hose: wearOf(fa, 'looseHose', id), oil: wearOf(fa, 'oilLeak', id), gripper: wearOf(fa, 'looseGripper', id) })),
+        t,
+      );
     }
     const pinS = this.def.s + this.pin.position.x;
     const clearing = fa.movers.some((m) => Math.abs(m.s - pinS) < this.pin.position.x - 0.002);

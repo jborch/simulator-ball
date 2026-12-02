@@ -65,7 +65,8 @@ environment variables always take precedence over the files.
 | `SCENE_SEED` | new every run | Seed for how the cameras are mounted and the movers' wear |
 | `SCENE_SHIFT` | `clock` | `clock` (the server's local time), `day`, `evening` or `night`. See [people and shifts](#people-and-shifts) |
 | `SCENE_LIGHTING` | `shift` | `shift` (follows the shift), `day`, `evening`, `night` or `dim`. Fix it (e.g. `day`) for vision runs that shouldn't see the light change at 06, 14 and 22 |
-| `INCIDENT_LOG` | – | Append every visible incident's start and end to this file (JSON lines): the ground truth for vision tests |
+| `INCIDENTS` | `on` | `off`: [early signs of a stop](#early-signs-of-a-stop) don't happen by themselves, only when injected |
+| `INCIDENT_LOG` | – | Append what happens to every one of them to this file (JSON lines): the ground truth for vision tests |
 | `MEDIAMTX_PATH` / `FFMPEG_PATH` | bundled | Use these binaries instead of the bundled ones |
 
 The server listens on one port and handles:
@@ -175,8 +176,8 @@ npm run start:cams                 # build, then stream the five station cameras
 
 The camera feeds are meant for testing computer vision (detection, tracking, anomaly detection)
 as if they came from a real line. So by default they look like an industrial IP camera, not a clean render,
-and the scene changes from run to run. You can also make visible incidents happen: things that
-go wrong that only a camera sees.
+and the scene changes from run to run. What there is to find in it is described under
+[early signs of a stop](#early-signs-of-a-stop).
 
 **Camera realism** (`src/view/camerafx.ts`, on unless `CAMERA_REALISM=off`) is applied to every RTSP feed:
 
@@ -199,30 +200,74 @@ run unless set). Every camera derives its share from the seed, so they all agree
   makes up for poor light, so the picture gets darker and noisier.
 - **Movers:** each one is a slightly different colour and finish, and some are worn.
 
-**Visible incidents** (`src/sim/incidents.ts`) are injected from the **Vision tests** panel, in
-view of a chosen camera:
+## Early signs of a stop
 
-| Incident | What the camera sees |
+A stop is evident: the PLC reports it and an operator is called. What nobody sees is what leads up to
+it. So part of the stops have a cause that shows on camera first (`src/sim/incidents.ts`). The line's
+own sensors don't report it, the operators don't notice it, and nothing about it goes to CATCH.AI
+until something stops.
+
+**Some develop** over 6–20 minutes of running, from nothing to see until the equipment stops. How far
+along one is shows in the picture, and a few also affect the process before the end:
+
+| What the camera sees | Where | Ends in | Before that |
+| --- | --- | --- | --- |
+| Air hose working loose, hanging lower and lower | Any robot with a camera | Axis fault | – |
+| Oil running down a gantry's leg, then a puddle | Any robot with a camera | Axis fault | – |
+| Gripper working loose: parts hang askew | Robots that place parts | Axis fault | More parts dropped |
+| Plastic shavings piling up | EM14 presses | Press overload | Spring bases go in harder |
+| Parts riding up and leaning on the track | Bowl feeders | Feeder jam | Feeds slower |
+| Label liner running off its rollers, in a loop | EM31 | Dial jam | More labels rejected |
+| Empty trays stacked crooked | Destacker | Tray jam | – |
+| A mover that lags, turns askew and leans | Any mover | Mover stuck | Queue behind it |
+| Belt splice coming apart, its ends lifting | The belt | Belt stop | – |
+
+**Some are out of place at once** and go round with the belt until something runs into them:
+
+| What the camera sees | May end in |
 | --- | --- |
-| Pen lying loose on the belt | A pen rides the belt between two movers and keeps them apart. Cleared after 1.5–2.5 min |
-| Part dropped in the robot area | A spring, cartridge, housing or body lying on a mover's top plate, riding round with it |
-| Pen without its spring | The spring missing inside the translucent body |
-| Pen tilted in its fixture | The pen leaning forward or back |
-| Pen fallen out of its mover | An empty mover, and the pen lying on the belt behind it |
-| Mover stuck | A mover stops, slightly skewed, for 20–40 s. The movers behind pile up and the line downstream starves |
+| Pen lying loose on the belt | Catches on a gate: mover stuck |
+| Part dropped on a mover | A robot runs into it: axis fault |
+| Pen tilted in its fixture | The same |
+| Pen fallen out of its mover (and lying on the belt) | The same |
+| Pen without its spring | Press overload at EM14 |
 
-The line's own sensors don't notice any of them. They raise no alarm, write no MES event and
-send nothing to CATCH.AI, and the line carries on as if the pen were fine. Only a jam (and a loose pen
-keeping movers apart) affects production, as it would on a real line. A pen incident ends when
-its pen is unloaded. The server logs each incident's start and end, and with `INCIDENT_LOG` it also writes them to a
-file, to score a detector against:
+Left until it breaks, the repair takes half as long again. **Seen in time, it takes an operator
+some seconds behind an open door and nothing stops:** *Send someone to look* in the **Early signs** panel,
+or the `check` command below, sends the nearest free operator to a station. They find what is wrong
+there, put it right and shut the door. (Something on the move they wait for at the door, and hold the belt
+while they take it.) If nothing is wrong they just have a look inside, which costs the line a little.
+
+On their rounds, operators do see a pen on the belt or a part on a mover if they look in at the right
+door. So the night shift, which walks the most, finds some of them, and the day shift hardly any.
+
+It's worth this much in simulation (36 hours of each, all shifts):
+
+| | Good pens an hour |
+| --- | --- |
+| No early signs (`INCIDENTS=off`) | 860 |
+| With them, and nobody watching the cameras | 805 |
+| With them, and someone sent once they are 40 % developed | 843 |
+
+By default they happen by themselves, about 4 developing and 2 sudden ones an hour (`incidents` in
+`src/sim/config.ts`), always where a camera can see them. Turn that off with `INCIDENTS=off` or in the panel,
+e.g. to record what normal looks like. You can also inject one in view of a camera, and choose how long
+it takes to develop. Other stops still come without any sign.
+
+The server logs each one, and with `INCIDENT_LOG` also writes it to a file, to score a detector against:
+when it started, each quarter of its development, what it stopped and how it ended (`fixed` in time, `repaired` after it had
+stopped something, or `gone` with its pen). Times are in UTC and `after` is seconds since the start:
 
 ```json
-{"event":"start","time":"2026-11-20T11:14:44.237Z","id":9,"kind":"jam","station":"EM40","moverId":10}
+{"event":"start","time":"2026-12-02T11:14:44.237Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0}
+{"event":"develop","time":"2026-12-02T11:18:02.112Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.25,"after":197.9}
+{"event":"stop","time":"2026-12-02T11:26:41.903Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.9,"after":717.7,"stop":"EM41"}
+{"event":"end","time":"2026-12-02T11:28:30.551Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.9,"after":826.3,"stop":"EM41","how":"repaired"}
 ```
 
-Over the WebSocket the commands are `{ "type": "incident", "kind": "jam", "station": "EM40" }`
-and `{ "type": "scene", "shift": "night", "lighting": "day", "seed": 42 }`.
+Over the WebSocket the commands are `{ "type": "check", "station": "EM40" }`,
+`{ "type": "incident", "kind": "oilLeak", "station": "EM41", "seconds": 300 }`,
+`{ "type": "incidents", "natural": false }` and `{ "type": "scene", "shift": "night", "lighting": "day", "seed": 42 }`.
 
 ## People and shifts
 
@@ -240,7 +285,10 @@ through the airlock door in the back left corner, and only when it is shut behin
   mostly sits at the computers, works at the test bench or is out of the hall on an errand, and
   rarely walks the line. The **evening** shift does some of each. The **night** shift mostly walks
   round the line and looks at the machines.
-- **Calls:** when a robot is down, a feeder jams or a sub-line raises an alarm, the operator who can
+- **Finished trays:** once six trays are on the outfeed stack, someone collects them through the last guard
+  door and carries them to the cart. A full cart is wheeled out through the airlock and comes back empty. If
+  they are all busy for long, the stack fills up (12 trays) and the tray line waits.
+- **Calls:** when a robot is down, a feeder jams, a mover sticks or something else raises an alarm, the operator who can
   be there first goes, opens the guard door, fixes it, shuts the door and has a last look. Someone
   at the computer or the test bench first has to leave what they're doing.
 - **Handover:** the new crew comes in, the two shifts talk for a moment, and the old crew goes home.
@@ -347,10 +395,10 @@ backoff.
 | `assembly.ts` | Physical effect of placing parts and of inspecting (true quality + sensor noise) |
 | `plc.ts` | PLC scan: machine states, batch run-out, fault reporting, station state machines |
 | `commands.ts` | Operator commands and which machine states accept them |
-| `incidents.ts` | Visible incidents: loose pens, dropped parts, missing springs, tilted or lost pens, jams |
+| `incidents.ts` | Early signs of a stop: what develops or is out of place, what it stops, and putting it right in time |
 | `people.ts` | The operators: shifts and how each works, handover, calls, the airlock and guard doors |
 | `guards.ts` | The enclosure's guard doors, and which equipment is behind which |
-| `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, walkways and the way between places; the machine bases |
+| `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, cart, walkways and the way between places; the machine bases |
 | `repairs.ts` | Works off robot faults, jams and alarms while an operator is at them |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
 | `machine.ts` | Small shared helpers (events, machine state, batches, ids) |
@@ -379,9 +427,10 @@ The browser uses only the config, geometry, protocol types and the command table
 | `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear |
 | `people.ts` | Draws the operators: walking, reading the HMI, working, sitting, typing |
 | `enclosure.ts` | Walls, end bays and roof round the line, and the sliding guard doors |
-| `furniture.ts` | The swivel chairs, the desk with its computers and the test bench |
+| `furniture.ts` | The swivel chairs, the desk with its computers, the test bench and the tray cart |
 | `hall.ts` | The hall: walls, floor and the airlock door |
-| `incidents.ts` | Draws the visible incidents and how they change a mover |
+| `incidents.ts` | Draws what is out of place, and what that does to a mover |
+| `wear.ts` | Draws what develops on the machines: hose, oil, shavings, label liner, belt splice |
 
 ### `src/catchai` (reporting, runs on the server)
 

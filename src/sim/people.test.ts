@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { cells } from './cells';
 import { LINE } from './config';
-import { AIRLOCK, BENCH, CHAIRS, DESK, DOOR } from './floor';
+import { AIRLOCK, BENCH, CART, CHAIRS, DESK, DOOR } from './floor';
 import { END_BAY, GUARD_DOORS, zones } from './guards';
 import { type PeopleState, calls, createPeople, crew, shiftAt, stepPeople } from './people';
 import { createPlant } from './plant';
@@ -50,7 +50,7 @@ function calm(s: PeopleState): void {
 
 /** What must hold at every moment: nobody appears, vanishes, jumps or walks through things. */
 function check(s: PeopleState, before: Map<number, PeopleState['list'][number]>, shut: boolean, seen: { closest: number }): void {
-  const hidden = (p: { x: number; y: number }) => AIRLOCK.some((a) => Math.hypot(a.x - p.x, a.y - p.y) < 0.1);
+  const hidden = (p: { x: number; y: number }) => [...AIRLOCK, CART.inAirlock, CART.from].some((a) => Math.hypot(a.x - p.x, a.y - p.y) < 0.1);
   for (const p of s.list) {
     const b = before.get(p.id);
     if (!b) {
@@ -508,4 +508,64 @@ describe('guard doors', () => {
     s.advance(1);
     expect(s.frame().stations[i].status).toBe('doorOpen');
   }, 30_000);
+});
+
+describe('the finished trays', { timeout: 60_000 }, () => {
+  test('are collected through the last guard door, carried to the cart, and wheeled out when it is full', () => {
+    const h = hall('night', 5);
+    const { s, plant } = h;
+    plant.trayLine.waiting = LINE.trays.callAt;
+    s.cart.trays = 12;
+    let opened = false;
+    let carried = 0;
+    h.run(90, () => {
+      opened ||= plant.guards[7].k === 1;
+      carried = Math.max(carried, ...s.list.map((p) => p.carry));
+      // In their hands, on the stack or on the cart: never lost.
+      if (s.cart.at === 'place') expect(plant.trayLine.waiting + s.list.reduce((n, p) => n + p.carry, 0) + s.cart.trays).toBe(12 + LINE.trays.callAt);
+    });
+    expect(opened).toBe(true);
+    expect(carried).toBe(LINE.trays.callAt);
+    expect(plant.guards[7].k).toBe(0);
+    const been = new Set<string>();
+    h.run(900, () => been.add(s.cart.at));
+    expect([...been].sort()).toEqual(['out', 'place', 'pushed']);
+    expect(s.cart).toEqual({ at: 'place', trays: 0 });
+    expect(s.list.map((p) => p.id).sort()).toEqual(crew('night'));
+  });
+
+  test('the cart comes back, and nobody is lost, however the shifts change while it is wheeled out', () => {
+    const SHIFTS: Shift[] = ['day', 'evening', 'night'];
+    for (let seed = 0; seed < 12; seed++) {
+      const h = hall('night', seed);
+      const { s } = h;
+      s.cart.trays = 18;
+      // Change the shift (twice) at different moments of fetching it, pushing it and being out with it.
+      let n = 0;
+      h.run(90 + seed * 5);
+      for (let t = 0; t < 600 && s.cart.at === 'place'; t++) h.run(0.5);
+      h.run(seed * 2.5);
+      h.shift(SHIFTS[seed % 2]);
+      h.run(seed % 3 === 0 ? 5 : 60);
+      h.shift(SHIFTS[(seed + 1) % 3]);
+      for (; n < 60 && !(s.cart.at === 'place' && s.cart.trays === 0 && s.handover === null); n++) h.run(30);
+      expect({ seed, cart: s.cart }).toEqual({ seed, cart: { at: 'place', trays: 0 } });
+      const all = [...s.list, ...s.out, ...s.entering].map((p) => p.id).sort();
+      expect({ seed, all }).toEqual({ seed, all: crew(SHIFTS[(seed + 1) % 3]) });
+      for (const p of s.list) expect(Number.isFinite(p.x + p.y + p.v + p.walked)).toBe(true);
+    }
+  });
+
+  test('if nobody collects them, the stack fills up and the tray line waits', () => {
+    const s = new Simulation({ seed: 2, cfg: steadyConfig((c) => (c.traySize = 4)) });
+    s.command({ type: 'start' });
+    s.state.people.list = [];
+    s.advance(900);
+    const { trayLine } = s.state.plant;
+    expect(trayLine.waiting).toBe(LINE.trays.room);
+    expect(trayLine.trays.length).toBeGreaterThan(0);
+    const { good } = s.state.mes;
+    s.advance(60);
+    expect(s.state.mes.good).toBeLessThanOrEqual(good + 4);
+  });
 });

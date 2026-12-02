@@ -4,7 +4,7 @@ import type { ReporterStatus } from '../catchai/reporter';
 import type { ConnectionState } from '../sim/client';
 import { describeCatchAi } from './catchaiStatus';
 import type { Command, Frame } from '../sim/protocol';
-import { INCIDENT_KINDS, INCIDENT_TEXT, type IncidentKind } from '../sim/incidents';
+import { GRADUAL_KINDS, INCIDENT_TEXT, type IncidentKind, LEADS_TO, SUDDEN_KINDS, isGradual } from '../sim/incidents';
 import { GUARD_DOORS } from '../sim/guards';
 import { SHIFT } from '../sim/people';
 import { LIGHTINGS, type SceneState, SHIFTS, type SimEvent } from '../sim/types';
@@ -84,13 +84,23 @@ export class Hud {
     $('#fault-target').innerHTML = targets.map((t) => `<option value="${t.id}">${t.text}</option>`).join('');
     $('#fault-inject').addEventListener('click', () => this.send({ type: 'fault', target: $<HTMLSelectElement>('#fault-target').value }));
     // Visible incidents, injected in view of a camera (at the station it watches).
-    $('#incident-kind').innerHTML = INCIDENT_KINDS.map((k) => `<option value="${k}">${INCIDENT_TEXT[k]}</option>`).join('');
+    const group = (name: string, kinds: readonly IncidentKind[]) =>
+      `<optgroup label="${name}">${kinds.map((k) => `<option value="${k}">${INCIDENT_TEXT[k]}${isGradual(k) ? ` → ${LEADS_TO[k]}` : ''}</option>`).join('')}</optgroup>`;
+    $('#incident-kind').innerHTML = group('Develops until it stops something', GRADUAL_KINDS) + group('Out of place', SUDDEN_KINDS);
     $('#incident-cam').innerHTML =
       CAMERAS.map((c) => `<option value="${c.mount.station}">${c.name}</option>`).join('') + '<option value="">Anywhere</option>';
     $('#incident-inject').addEventListener('click', () => {
       const station = $<HTMLSelectElement>('#incident-cam').value;
-      this.send({ type: 'incident', kind: $<HTMLSelectElement>('#incident-kind').value as IncidentKind, ...(station ? { station } : {}) });
+      const kind = $<HTMLSelectElement>('#incident-kind').value as IncidentKind;
+      const seconds = Number($<HTMLSelectElement>('#incident-time').value);
+      this.send({ type: 'incident', kind, ...(station ? { station } : {}), ...(isGradual(kind) && seconds ? { seconds } : {}) });
     });
+    const kindChanged = () => ($<HTMLSelectElement>('#incident-time').disabled = !isGradual($<HTMLSelectElement>('#incident-kind').value as IncidentKind));
+    $('#incident-kind').addEventListener('change', kindChanged);
+    kindChanged();
+    $('#check-cam').innerHTML = CAMERAS.map((c) => `<option value="${c.mount.station}">${c.name}</option>`).join('');
+    $('#check-send').addEventListener('click', () => this.send({ type: 'check', station: $<HTMLSelectElement>('#check-cam').value }));
+    $<HTMLInputElement>('#incident-natural').addEventListener('change', (e) => this.send({ type: 'incidents', natural: (e.target as HTMLInputElement).checked }));
     $('#doors').innerHTML = GUARD_DOORS.map((d, i) => `<span class="door" id="door-${i}" title="${d.id}: ${d.name}">${i + 1}</span>`).join('');
     const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
     const hour = (h: number) => `${h}`.padStart(2, '0');
@@ -193,8 +203,10 @@ export class Hud {
     const n = f.people.length;
     f.guards.forEach((k, i) => ($(`#door-${i}`).dataset.open = String(k !== 0)));
     $('#shift-info').textContent = `${f.scene.shift[0].toUpperCase()}${f.scene.shift.slice(1)} shift · ${n} ${n === 1 ? 'person' : 'people'} in the hall`;
-    const active = f.incidents.length ? ` · ${f.incidents.length} incident${f.incidents.length > 1 ? 's' : ''} on` : '';
-    $('#scene-info').textContent = `seed ${f.scene.seed}${active}`;
+    $('#scene-info').textContent = `seed ${f.scene.seed}`;
+    const { stops, averted, natural } = f.incidentStats;
+    $('#incident-info').textContent = `${f.incidents.length} now · ${stops} led to a stop · ${averted} put right in time`;
+    $<HTMLInputElement>('#incident-natural').checked = natural;
     const machine = $('#machine');
     machine.textContent = f.machine;
     machine.dataset.state = f.machine;
@@ -206,7 +218,7 @@ export class Hud {
       $<HTMLInputElement>('#speed').value = String(pct);
       $('#speed-val').textContent = `${pct}%`;
     }
-    $('#speed-actual').textContent = `actual ${Math.round(f.speed * 100)}% · belt ${f.beltSpeed.toFixed(2)} m/s`;
+    $('#speed-actual').textContent = `actual ${Math.round(f.speed * 100)}% · ${f.alarms.belt > 0 ? (f.attended.includes('belt') ? 'belt being mended' : 'belt stopped: operator called') : `belt ${f.beltSpeed.toFixed(2)} m/s`}`;
 
     const { good, rejected, traysOut } = f.counters;
     const out = good + rejected;
@@ -270,7 +282,8 @@ export class Hud {
       ['Label roll', f.dial.roll, c.faults.labelRoll, a.labelRoll > 0 ? (f.attended.includes('labelRoll') ? 'changing' : 'empty') : String(f.dial.roll), a.labelRoll > 0],
       ['Full collets', collets, c.cartridges.collets.count, `${collets}/${c.cartridges.collets.count}`, false],
       ['Cartridges in nest', pockets - f.cartridges.used, pockets, f.cartridges.changing > 0 ? 'changing' : String(pockets - f.cartridges.used), false],
-      ['Empty trays', f.tray.stack, c.faults.trayStack, a.destacker > 0 ? (f.attended.includes('destacker') ? 'refilling' : 'empty') : String(f.tray.stack), a.destacker > 0],
+      ['Empty trays', f.tray.stack, c.faults.trayStack, a.trayJam > 0 ? 'stuck' : a.destacker > 0 ? (f.attended.includes('destacker') ? 'refilling' : 'empty') : String(f.tray.stack), a.destacker > 0 || a.trayJam > 0],
+      ['Trays to collect', f.tray.waiting, c.trays.room, `${f.tray.waiting}/${c.trays.room}`, f.tray.waiting >= c.trays.room],
     ];
     $('#buffers').innerHTML = rows
       .map(([name, v, cap, text, alarm]) => `<div class="gauge${alarm ? ' alarm' : ''}"><span>${name}</span><span class="g-bar"><i style="width:${Math.min(100, (100 * v) / cap)}%"></i></span><b>${text}</b></div>`)

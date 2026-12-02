@@ -3,6 +3,7 @@
 // tilted or lost pen, a mover skewed where it jammed).
 import * as THREE from 'three';
 import type { LineConfig, PartType } from '../sim/config';
+import { DRAG_SKEW } from '../sim/incidents';
 import type { IncidentFrame } from '../sim/protocol';
 import { pose } from '../sim/track';
 import { BELT_Y, local, side } from './build';
@@ -40,6 +41,11 @@ export class IncidentsView {
         if (inc.kind === 'emptyMover') look.hide = ['body', 'spring', 'springBase', 'cartridge', 'housing'];
         if (inc.kind === 'tiltedPen') look.tilt = inc.angle;
         if (inc.kind === 'jam') look.skew = inc.angle;
+        // Dragging: it turns askew and leans on its worn side, until it sticks.
+        if (inc.kind === 'dragging') {
+          look.skew ??= inc.angle * inc.k * DRAG_SKEW;
+          look.lean = inc.angle * inc.k * 0.05;
+        }
         looks.set(inc.moverId, look);
         continue;
       }

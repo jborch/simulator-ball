@@ -1,6 +1,7 @@
 // Bowl feeders with their linear tracks (and EM10's inline check), plus the random-failure
 // helpers shared with the robots.
 import type { FeederDef, LineConfig } from './config';
+import { wear } from './incidents';
 import { type RngState, normal, random, uniform } from './rng';
 import type { Feeder, FeederItem, PlantState } from './types';
 
@@ -54,7 +55,8 @@ export function stepFeeder(p: PlantState, f: Feeder, def: FeederDef, cfg: LineCo
     const q = inline ? cfg.quality[inline.inspect.key] : null;
     f.items.push({ x: def.track, uid: f.nextUid++, truth: q ? normal(rng, q.mean, q.sd) : null, measured: false, sr: null, eject: false });
     f.fed++;
-    f.nextIn = def.interval * uniform(rng, 0.6, 1.4);
+    // Parts riding up on the track hold back the ones behind them.
+    f.nextIn = def.interval * uniform(rng, 0.6, 1.4) * (1 + 0.6 * wear(p, 'crookedPart', f.id));
     if (cfg.faults.enabled && random(rng) < cfg.faults.feederJamPerPart) f.jam = repairTime(rng, cfg.faults.feederRepair);
   }
 }

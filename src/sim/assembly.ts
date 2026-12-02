@@ -1,6 +1,7 @@
 // Physical effect of station work on the assembly in a mover's fixture: which parts it has,
 // and its true quality (what inspections later measure, plus sensor noise).
 import type { LineConfig, PartType, QualityKey, StationDef } from './config';
+import { wear } from './incidents';
 import { type RngState, normal, random } from './rng';
 import { snapCurve } from './snap';
 import type { CycleResult, InspectOp, Load, Mover, PlaceOp, PlantState } from './types';
@@ -78,6 +79,8 @@ export function placeOnMover(
       load.quality[key] = trueQuality(cfg, rng, key, m, key === def.inspect?.key ? def.quality : undefined);
     }
   }
+  // Shavings in the press make the spring base go in harder.
+  if (load.quality.seatForce !== undefined && op.parts.includes('springBase')) load.quality.seatForce += 0.3 * wear(p, 'debris', def.id);
   let result: CycleResult = { measurement: null };
   if (op.measure && def.snap) result = recordSnap(cfg, rng, m, load, stroke);
   else if (op.measure) result = { measurement: measure(cfg, rng, m, load, op.measure, def.inspect?.noise ?? 0) };

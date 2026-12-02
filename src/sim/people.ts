@@ -3,13 +3,18 @@
 // In between, the shifts work differently (STYLE): the day shift sits at the computers, works at
 // the test bench and has things to do elsewhere; the night shift mostly walks the line.
 //
-// A stop (robot fault, feeder jam, sub-line alarm) is only worked off while an operator has the guard
+// A stop (robot fault, feeder jam, stuck mover, alarm) is only worked off while an operator has the guard
 // door open and works behind it: `PlantState.attended` lists what they have their hands on. So it
 // lasts longer the further away the nearest free operator is, the longer they take to leave what they
 // are doing, and longest when they are all busy. One operator does one thing at a time.
+//
+// They are also called, when nothing has stopped for it, to look at a station (incidents.ts) and to
+// collect the finished trays. Those go onto a cart, which someone wheels out through the airlock when
+// it is full and brings back empty.
 import type { LineConfig } from './config';
-import { AIRLOCK, BENCH_PLACES, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
+import { AIRLOCK, BENCH_PLACES, CART, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
 import { GUARD_DOORS, type Leaf, standAt, zones } from './guards';
+import { accessTo, doorAt, incidentCall, movingAt, noticeAt } from './incidents';
 import { type RngState, random, uniform } from './rng';
 import { type AlarmId, type PlantState, SHIFTS, type Shift, type SimState } from './types';
 
@@ -65,8 +70,12 @@ interface AtDoor {
 }
 
 export interface Call extends AtDoor {
-  /** The robot, feeder or sub-line alarm that has stopped. */
+  /** The robot, feeder or alarm that has stopped, 'jam-<mover>', 'incident-<id>', 'check-<door>' or 'trays'. */
   id: string;
+  /** Something has stopped: it goes before the rest. */
+  stop: boolean;
+  /** For something that goes round with the belt: whether it is at the door now. They wait for it, and hold the belt to take it. */
+  comesBy?: boolean;
 }
 
 type Goal =
@@ -76,11 +85,13 @@ type Goal =
   /** A stop on a round. */
   | ({ type: 'look' } & AtDoor)
   | { type: 'bench'; place: number }
+  /** At the cart: to put the trays they carry on it, to fetch it and wheel it out, or to put it back. */
+  | { type: 'cart'; job: 'load' | 'fetch' | 'park' }
   /** Out through the airlock: home, or on an errand and back later. */
   | { type: 'exit' | 'errand'; slot: number };
 
 /** What someone does where they are, for drawing: `door` is at a guard door that is moving. */
-export type Act = 'none' | 'read' | 'type' | 'door' | 'work';
+export type Act = 'none' | 'read' | 'type' | 'door' | 'work' | 'carry' | 'push';
 
 export interface Person {
   /** Who it is: the same people work the same shift every day (1–3 day, 4–6 evening, 7–8 night). */
@@ -114,6 +125,9 @@ export interface Person {
   held: number;
   /** Own walking pace (m/s). */
   pace: number;
+  /** Trays they carry, and whether they push the cart. */
+  carry: number;
+  push: boolean;
 }
 
 export interface PeopleState {
@@ -128,6 +142,8 @@ export interface PeopleState {
   handover: number | null;
   /** Airlock door: 0 shut, 1 open. */
   door: number;
+  /** The cart for the finished trays: in its place, pushed by someone, or out of the hall; and what is on it. */
+  cart: { at: 'place' | 'pushed' | 'out'; trays: number };
   /** Calls that are up, oldest first, and for how long (s). */
   queue: { id: string; waited: number }[];
   rng: RngState;
@@ -154,6 +170,11 @@ const NOTICE: Range = [0.6, 2];
 const MAX_HELD = 4;
 /** A call that has waited this long (s) goes before nearer ones. */
 const PATIENCE = 45;
+/** Putting the trays on the cart (s), and how many it takes to wheel it out. */
+const LOAD_TIME = 4;
+const CART_FULL = 18;
+/** Place in the airlock of whoever wheels the cart out (the others are AIRLOCK's). */
+const CART_SLOT = AIRLOCK.length;
 
 const wrapAngle = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 const away = (p: Spot, q: Spot) => Math.hypot(p.x - q.x, p.y - q.y);
@@ -184,7 +205,7 @@ const origin = (p: Person): Spot => (p.sit > 0 ? chairFront(chairOf(p)) : p);
 function person(rng: RngState, id: number, shift: Shift, at: Spot, goal: Goal, duty: Person['duty']): Person {
   return {
     id, shift, duty, x: at.x, y: at.y, heading: 0, v: 0, walked: 0, sit: 0, act: 'none', goal, path: [],
-    wait: 0, idle: 0, until: 0, computer: false, stops: [], dir: 1, held: 0, pace: uniform(rng, 1.05, 1.3),
+    wait: 0, idle: 0, until: 0, computer: false, stops: [], dir: 1, held: 0, pace: uniform(rng, 1.05, 1.3), carry: 0, push: false,
   };
 }
 
@@ -197,14 +218,15 @@ export function createPeople(seed: number, shift: Shift): PeopleState {
     until: uniform(rng, 0.1, 1) * mean(STYLE[shift].seated),
     computer: random(rng) < STYLE[shift].computer,
   }));
-  return { shift, list, entering: [], out: [], handover: null, door: 0, queue: [], rng };
+  return { shift, list, entering: [], out: [], handover: null, door: 0, cart: { at: 'place', trays: 0 }, queue: [], rng };
 }
 
 /** The calls for an operator that are up now. */
 export function calls(p: PlantState, cfg: LineConfig): Call[] {
   const z = zones(cfg);
   const out: Call[] = [];
-  const add = (id: string, at: { door: number; leaf: Leaf }) => out.push({ id, ...at, ...standAt(at.door, at.leaf) });
+  const add = (id: string, { door, leaf }: { door: number; leaf: Leaf }, stop = true, comesBy?: boolean) =>
+    out.push({ id, door, leaf, ...standAt(door, leaf), stop, ...(comesBy === undefined ? {} : { comesBy }) });
   p.stations.forEach((st, i) =>
     st.robots.forEach((r, k) => {
       const { id } = cfg.stations[i].robots![k];
@@ -212,7 +234,14 @@ export function calls(p: PlantState, cfg: LineConfig): Call[] {
     }),
   );
   for (const f of p.feeders) if (f.jam > 0) add(f.id, z.feeders[f.id]);
-  for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) add(id, z.alarms[id]);
+  for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) add(id, id === 'belt' ? doorAt(cfg, p.splice) : z.alarms[id]);
+  for (const x of p.incidents.list) {
+    if (!x.seen || x.stop) continue;
+    const at = accessTo(p, cfg, x);
+    add(incidentCall(x), x.seen, x.kind === 'jam', x.kind === 'jam' || movingAt(p, x) === null ? undefined : at.door === x.seen.door && at.leaf === x.seen.leaf);
+  }
+  for (const c of p.checks) add(`check-${c.door}`, c, false);
+  if (p.trayLine.waiting >= cfg.trays.callAt) add('trays', z.collect, false);
   return out;
 }
 
@@ -226,6 +255,7 @@ function freeSpot(s: PeopleState): number {
  * only if nobody stands in front of them.
  */
 function freeSlot(s: PeopleState): number | null {
+  if (s.list.some((p) => p.push && goingOut(p.goal))) return null;
   const taken = (k: number) => s.list.some((p) => (goingOut(p.goal) && p.goal.slot === k) || away(p, AIRLOCK[k]) < 0.4);
   const i = AIRLOCK.findIndex((_, k) => !taken(k) && (k >= 2 || !taken(k + 2)));
   return i < 0 ? null : i;
@@ -251,7 +281,9 @@ function goalSpot(g: Goal): Spot {
       return BENCH_PLACES[g.place];
     case 'exit':
     case 'errand':
-      return AIRLOCK[g.slot];
+      return g.slot === CART_SLOT ? CART.inAirlock : AIRLOCK[g.slot];
+    case 'cart':
+      return CART.stand;
     default:
       return { x: g.x, y: g.y };
   }
@@ -265,6 +297,8 @@ function goalHeading(g: Goal): number {
     case 'handover':
     case 'bench':
       return Math.PI;
+    case 'cart':
+      return -Math.PI / 2;
     case 'exit':
     case 'errand':
       return Math.PI / 2;
@@ -289,15 +323,25 @@ function rest(s: PeopleState, p: Person, wait = 0, dir?: 1 | -1): void {
   p.computer = random(s.rng) < STYLE[p.shift].computer;
 }
 
+/** Someone may go out for a while: one at a time, and never the last one in the hall. */
+function mayGoOut(s: PeopleState, p: Person): boolean {
+  const others = s.list.filter((q) => q !== p && q.duty === 'on' && q.goal.type !== 'errand').length;
+  return others > 0 && !s.out.length && !s.entering.length && !s.list.some((q) => goingOut(q.goal) || q.push);
+}
+
 /** What they get up for when nothing calls, as their shift does. */
 function getUp(s: PeopleState, p: Person): void {
   const style = STYLE[p.shift];
+  // First of all a full cart goes out, and one that was left outside is fetched back in.
+  if (s.cart.at === 'place' && s.cart.trays >= CART_FULL && mayGoOut(s, p) && !s.list.some((q) => q.goal.type === 'cart' || q.carry > 0)) return send(p, { type: 'cart', job: 'fetch' });
+  if (s.cart.at === 'out' && mayGoOut(s, p)) {
+    const slot = freeSlot(s);
+    if (slot !== null) return send(p, { type: 'errand', slot });
+  }
   const pick = random(s.rng) * (style.round + style.bench + style.errand);
   if (pick < style.errand) {
-    // One at a time, and never the last one in the hall.
     const slot = freeSlot(s);
-    const others = s.list.filter((q) => q !== p && q.duty === 'on' && q.goal.type !== 'errand').length;
-    if (slot !== null && others > 0 && !s.out.length && !s.entering.length && !s.list.some((q) => goingOut(q.goal))) return send(p, { type: 'errand', slot });
+    if (slot !== null && mayGoOut(s, p)) return send(p, { type: 'errand', slot });
   } else if (pick < style.errand + style.bench) {
     const place = freeBench(s);
     if (place !== null) {
@@ -383,12 +427,18 @@ function stepShift(s: PeopleState, shift: Shift, dt: number): void {
   s.out = s.out.filter((o) => o.back > 0);
   // Those waiting outside have changed and come in together, once nobody is in the airlock.
   if (s.entering.length && s.door === 0 && !s.list.some((p) => inAirlock(p) || goingOut(p.goal))) {
+    // Someone who comes back in alone brings the cart, if it is out there.
+    const cart = s.cart.at === 'out' && s.entering.length === 1 && s.entering[0].duty === 'on';
     s.entering.forEach(({ id, duty }, i) => {
       // Those nearest the door go first.
       const goal: Goal = { type: 'handover', spot: freeSpot(s) };
-      const p = person(s.rng, id, s.shift, AIRLOCK[AIRLOCK.length - 1 - i], goal, duty);
+      const p = person(s.rng, id, s.shift, cart ? CART.from : AIRLOCK[AIRLOCK.length - 1 - i], goal, duty);
       p.heading = -Math.PI / 2;
-      if (duty === 'on') rest(s, p, 0.4 + i * 1.3);
+      if (cart) {
+        p.push = true;
+        s.cart = { at: 'pushed', trays: 0 };
+        send(p, { type: 'cart', job: 'park' }, 0.4);
+      } else if (duty === 'on') rest(s, p, 0.4 + i * 1.3);
       else send(p, goal, 0.4 + i * 1.3);
       s.list.push(p);
     });
@@ -405,7 +455,7 @@ function stepShift(s: PeopleState, shift: Shift, dt: number): void {
 
 /** Whoever gets to the airlock first goes furthest in, so nobody has to pass someone standing there. */
 function fillAirlock(s: PeopleState): void {
-  const out = s.list.flatMap((p) => (goingOut(p.goal) && !inAirlock(p) ? [{ p, goal: p.goal, left: pathLength(p, p.path) + p.wait }] : []));
+  const out = s.list.flatMap((p) => (goingOut(p.goal) && !p.push && !inAirlock(p) ? [{ p, goal: p.goal, left: pathLength(p, p.path) + p.wait }] : []));
   if (out.length < 2) return;
   const slots = out.map((o) => o.goal.slot).sort((a, b) => a - b);
   out.sort((a, b) => a.left - b.left);
@@ -423,6 +473,31 @@ function arrival(p: Person, c: Call): number {
   return up + pathLength(from, route(from, c)) / p.pace;
 }
 
+/** Someone at the cart, or on the way there. */
+function stepCart(s: PeopleState, p: Person, dt: number): void {
+  const g = p.goal;
+  if (g.type !== 'cart') return;
+  // Going home, they leave a cart they haven't fetched yet, and put back the one they were wheeling out.
+  const leave = p.duty === 'leaving' && g.job === 'fetch';
+  if (!leave) {
+    if (!there(p) || Math.abs(wrapAngle(p.heading - goalHeading(g))) > 0.03) return;
+    p.idle += dt;
+    if (p.idle < (g.job === 'load' ? LOAD_TIME : 1)) return;
+    // There is no room in the airlock for the cart and someone else.
+    if (g.job === 'fetch' && s.list.some((q) => goingOut(q.goal))) return;
+    if (g.job === 'load') {
+      s.cart.trays += p.carry;
+      p.carry = 0;
+    } else {
+      p.push = g.job === 'fetch';
+      s.cart.at = p.push ? 'pushed' : 'place';
+      if (p.push) return send(p, { type: 'errand', slot: CART_SLOT });
+    }
+  }
+  if (p.duty === 'on') rest(s, p);
+  else send(p, { type: 'handover', spot: freeSpot(s) });
+}
+
 /** Sends people to calls, home, or back to their chairs. */
 function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void {
   const isUp = (id: string) => up.some((c) => c.id === id);
@@ -430,14 +505,24 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
   s.queue = s.queue.filter((q) => isUp(q.id));
   for (const q of s.queue) q.waited += dt;
   for (const c of up) if (!s.queue.some((q) => q.id === c.id)) s.queue.push({ id: c.id, waited: 0 });
-  const waiting = () => s.queue.filter((q) => !taken(q.id)).map((q) => ({ call: up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE }));
+  // What has stopped goes first, then the oldest.
+  const waiting = () => {
+    const w = s.queue.filter((q) => !taken(q.id)).map((q) => ({ call: up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE }));
+    return [...w.filter((x) => x.call.stop), ...w.filter((x) => !x.call.stop)];
+  };
+  /** On the way to something that can wait, or waiting outside the door for it to come by. */
+  const canTurn = (p: Person, c: Call) => c.stop && p.goal.type === 'call' && !p.goal.stop && isUp(p.goal.id) && plant.guards[p.goal.door].k === 0;
   /** Someone (else) is at that door: they take it next, or are about to leave. */
-  const claimed = (c: Call, by?: Person) => s.list.some((p) => p !== by && p.goal.type === 'call' && p.goal.door === c.door);
+  const claimed = (c: Call, by?: Person) => s.list.some((p) => p !== by && p.goal.type === 'call' && p.goal.door === c.door && !canTurn(p, c));
 
   let gone = 0;
   for (const p of s.list) {
+    if (p.goal.type === 'cart') {
+      stepCart(s, p, dt);
+      continue;
+    }
     if (p.goal.type === 'call' && isUp(p.goal.id)) {
-      p.idle = 0;
+      if (p.goal.id !== 'trays') p.idle = 0;
       continue;
     }
     if (p.goal.type === 'call') {
@@ -446,9 +531,14 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
       // (Should the same thing stop again, that is a new call.)
       const { goal } = p;
       goal.id = '';
+      if (p.carry > 0) {
+        // With the trays in their hands they can't do anything else first.
+        if (plant.guards[goal.door].k === 0) send(p, { type: 'cart', job: 'load' });
+        continue;
+      }
       const mine = p.duty === 'leaving' ? [] : waiting().filter((w) => !claimed(w.call, p));
       const next = (mine.find((w) => w.late) ?? mine.find((w) => w.call.door === goal.door))?.call;
-      if (next && next.door === goal.door && next.leaf === goal.leaf) {
+      if (next && next.door === goal.door && next.leaf === goal.leaf && next.comesBy === undefined) {
         p.goal = { type: 'call', ...next };
         continue;
       }
@@ -462,6 +552,10 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
       p.idle += dt;
       if (p.idle < STAY) continue;
       if (p.duty !== 'leaving') rest(s, p);
+    }
+    if (p.push && p.duty === 'leaving' && !inAirlock(p)) {
+      send(p, { type: 'cart', job: 'park' });
+      continue;
     }
     if (p.duty === 'leaving' && p.goal.type === 'errand') p.goal = { type: 'exit', slot: p.goal.slot };
     if (p.duty === 'leaving' && p.goal.type !== 'exit') {
@@ -477,7 +571,10 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
   fillAirlock(s);
   for (const { call } of waiting()) {
     if (claimed(call)) continue;
-    const free = s.list.filter((p) => p.duty === 'on' && !(p.goal.type === 'call' && (isUp(p.goal.id) || plant.guards[p.goal.door].k > 0)) && !(goingOut(p.goal) && inAirlock(p)));
+    const free = s.list.filter((p) => {
+      if (p.duty !== 'on' || p.goal.type === 'cart' || p.push || p.carry > 0 || (goingOut(p.goal) && inAirlock(p))) return false;
+      return p.goal.type !== 'call' || canTurn(p, call) || (plant.guards[p.goal.door].k === 0 && !isUp(p.goal.id));
+    });
     if (!free.length) break;
     const p = free.map((q) => ({ q, t: arrival(q, call) })).reduce((a, b) => (b.t < a.t ? b : a)).q;
     const busy = p.sit > 0 ? p.computer : p.goal.type === 'bench' && there(p);
@@ -591,22 +688,36 @@ function stepDoor(s: PeopleState, dt: number): void {
   const gone = s.list.filter((p) => goingOut(p.goal) && p.path.length === 0 && inAirlock(p));
   if (!gone.length) return;
   s.list = s.list.filter((p) => !gone.includes(p));
+  if (gone.some((p) => p.push)) s.cart = { at: 'out', trays: 0 };
   for (const p of gone) if (p.goal.type === 'errand' && p.shift === s.shift && !s.entering.some((e) => e.id === p.id)) s.out.push({ id: p.id, back: uniform(s.rng, ...ERRAND) });
 }
 
 /**
  * The guard doors: the operator at a call slides its half open, works while it is open, and shuts it
- * again when done. `PlantState.attended` is what they have their hands on.
+ * again when done. `PlantState.attended` is what they have their hands on. For something that goes
+ * round with the belt they wait until it is there, and hold the belt while they take it.
  */
-function stepGuards(s: PeopleState, plant: PlantState, up: Call[], dt: number): void {
+function stepGuards(s: PeopleState, plant: PlantState, cfg: LineConfig, up: Call[], dt: number): void {
   plant.attended = [];
+  plant.beltHeld = false;
   plant.guards.forEach((g, door) => {
     const p = s.list.find((q) => q.goal.type === 'call' && q.goal.door === door && there(q));
     const goal = p?.goal.type === 'call' ? p.goal : null;
-    const open = !!p && !!goal && up.some((c) => c.id === goal.id) && Math.abs(wrapAngle(p.heading - goalHeading(goal))) < 0.03 && (g.k === 0 || g.leaf === goal.leaf);
+    const call = goal && up.find((c) => c.id === goal.id);
+    const open = !!p && !!call && Math.abs(wrapAngle(p.heading - goalHeading(goal))) < 0.03 && (g.k === 0 ? call.comesBy !== false : g.leaf === goal.leaf);
     if (open && g.k === 0) g.leaf = goal.leaf;
     g.k = Math.min(1, Math.max(0, g.k + (open ? dt : -dt) / GUARD_TIME));
-    if (open && g.k === 1) plant.attended.push(goal.id);
+    if (open && call.comesBy !== undefined) plant.beltHeld = true;
+    if (open && g.k === 1) {
+      plant.attended.push(goal.id);
+      if (goal.id === 'trays') {
+        p.idle += dt;
+        if (p.idle >= cfg.trays.collect) {
+          p.carry = plant.trayLine.waiting;
+          plant.trayLine.waiting = 0;
+        }
+      }
+    }
     if (p) p.act = g.k === 1 && open ? 'work' : g.k > 0 ? 'door' : 'read';
   });
 }
@@ -614,18 +725,23 @@ function stepGuards(s: PeopleState, plant: PlantState, up: Call[], dt: number): 
 function stepActs(s: PeopleState): void {
   for (const p of s.list) {
     const g = p.goal;
-    if (p.path.length > 0 && p.sit === 0) p.act = 'none';
+    if (p.push) p.act = 'push';
+    else if (p.carry > 0 && g.type === 'cart') p.act = there(p) ? 'work' : 'carry';
+    else if (p.path.length > 0 && p.sit === 0) p.act = 'none';
     else if (p.sit > 0) p.act = p.sit === 1 && Math.abs(wrapAngle(p.heading - Math.PI)) < 0.2 ? 'type' : 'read';
     else if (g.type !== 'call') p.act = !there(p) ? 'none' : g.type === 'bench' ? 'work' : g.type === 'look' ? 'read' : 'none';
   }
 }
 
 export function stepPeople(s: PeopleState, p: PlantState, cfg: LineConfig, shift: Shift, dt: number): void {
-  const up = calls(p, cfg);
+  // The trays stay on the stack while the cart is away or someone is at it.
+  const cart = s.cart.at === 'place' && !s.list.some((q) => q.goal.type === 'cart');
+  const up = calls(p, cfg).filter((c) => c.id !== 'trays' || cart || s.list.some((q) => q.goal.type === 'call' && q.goal.id === 'trays'));
+  for (const q of s.list) if (q.goal.type === 'look' && there(q)) noticeAt(p, cfg, q.goal.door);
   stepShift(s, shift, dt);
   assign(s, p, up, dt);
   for (const q of s.list) move(s, q, dt);
   stepDoor(s, dt);
-  stepGuards(s, p, up, dt);
+  stepGuards(s, p, cfg, up, dt);
   stepActs(s);
 }

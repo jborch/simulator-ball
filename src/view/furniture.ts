@@ -1,10 +1,12 @@
 // Where the operators are when nothing calls: the swivel chairs with a desk of computers behind them,
-// and the test bench at the end wall (positions from src/sim/floor.ts).
+// and the test bench at the end wall; and the cart they put the finished trays on (positions from
+// src/sim/floor.ts).
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { LINE } from '../sim/config';
 import { BENCH, CHAIRS, DESK, SIT } from '../sim/floor';
-import type { PersonFrame } from '../sim/protocol';
-import { mat } from './build';
+import type { Frame, PersonFrame } from '../sim/protocol';
+import { lerp, mat } from './build';
 import { backdrop } from './contact';
 import { contactPatch } from './hall';
 import { batch, block, round } from './hardware';
@@ -18,6 +20,89 @@ const steel = hall(0xb4babc, { roughness: 0.3, metalness: 0.9 });
 const cabinet = hall(0x8d9a9f, { roughness: 0.45, metalness: 0 });
 const paper = hall(0xe9e9e4, { roughness: 0.8, metalness: 0 });
 const red = hall(0xa83a2e, { roughness: 0.4, metalness: 0 });
+
+const trayWhite = mat(0xe9ece9, { roughness: 0.55, metalness: 0 });
+const penBlue = mat(0x2f86b5, { roughness: 0.4, metalness: 0 });
+
+/** A pile of finished trays as an operator carries them, long side across; origin under the pile. */
+export function trayPile(max = LINE.trays.room): { group: THREE.Group; show: (n: number) => void } {
+  const { cols, rows, pitch } = LINE.layout.tray;
+  const [w, d] = [rows * pitch + 0.02, cols * pitch + 0.02];
+  const group = new THREE.Group();
+  const trays = Array.from({ length: max }, (_, k) => {
+    const g = new THREE.Group();
+    block(g, 0, 0.013 + k * 0.014, 0, w * 0.97, 0.026, d * 0.97, trayWhite);
+    block(g, 0, 0.025 + k * 0.014, 0, w, 0.0016, d, trayWhite);
+    batch(g);
+    group.add(g);
+    return g;
+  });
+  // The caps of the pens in the top tray.
+  const caps = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.0078, 0.0078, 0.05, 12), penBlue, cols * rows);
+  caps.castShadow = true;
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < cols * rows; i++) caps.setMatrixAt(i, m.makeTranslation(((i % rows) - (rows - 1) / 2) * pitch, 0.025, (Math.floor(i / rows) - (cols - 1) / 2) * pitch));
+  group.add(caps);
+  const show = (n: number) => {
+    group.visible = n > 0;
+    trays.forEach((t, k) => (t.visible = k < n));
+    caps.position.y = 0.024 + (Math.min(n, max) - 1) * 0.014;
+  };
+  show(0);
+  return { group, show };
+}
+
+/** The stainless trolley for the finished trays. Origin on the floor in its middle, pushed toward +x. */
+class CartView {
+  readonly group = new THREE.Group();
+  private readonly piles: ReturnType<typeof trayPile>[] = [];
+  private static readonly PILE = 6;
+
+  constructor() {
+    const g = new THREE.Group();
+    const [l, w] = [0.5, 0.46];
+    for (const y of [0.3, 0.74]) {
+      block(g, 0, y, 0, l, 0.018, w, steel);
+      for (const s of [-1, 1]) {
+        block(g, 0, y + 0.02, (s * w) / 2, l, 0.026, 0.006, steel);
+        block(g, (s * l) / 2, y + 0.02, 0, 0.006, 0.026, w, steel);
+      }
+    }
+    for (const sx of [-1, 1])
+      for (const sz of [-1, 1]) {
+        const [x, z] = [sx * (l / 2 - 0.012), sz * (w / 2 - 0.012)];
+        round(g, x, sx < 0 ? 0.56 : 0.45, z, 0.012, sx < 0 ? 0.88 : 0.66, trim, 14);
+        round(g, x, 0.04, z, 0.038, 0.024, dark, 18).rotation.x = Math.PI / 2;
+        block(g, x, 0.09, z, 0.03, 0.04, 0.034, trim);
+      }
+    // The handle, behind.
+    round(g, -l / 2 - 0.02, 1.0, 0, 0.014, w + 0.02, dark, 14).rotation.x = Math.PI / 2;
+    for (const sz of [-1, 1]) block(g, -l / 2, 1.0, sz * (w / 2 - 0.012), 0.05, 0.02, 0.02, trim);
+    batch(g);
+    this.group.add(g);
+    contactPatch(this.group, 0, 0.003, 0, 0.72, 0.66);
+    // Two piles above, two below, each across the cart.
+    for (const y of [0.75, 0.31])
+      for (const x of [-0.12, 0.12]) {
+        const pile = trayPile(CartView.PILE);
+        pile.group.position.set(x, y, 0);
+        pile.group.rotation.y = Math.PI / 2;
+        this.piles.push(pile);
+        this.group.add(pile.group);
+      }
+  }
+
+  update(a: Frame['cart'], b: Frame['cart'], t: number): void {
+    const c = a ?? b;
+    this.group.visible = !!c;
+    if (!c) return;
+    const to = b ?? c;
+    const turn = to.heading - c.heading - 2 * Math.PI * Math.round((to.heading - c.heading) / (2 * Math.PI));
+    this.group.position.set(lerp(c.x, to.x, t), 0, -lerp(c.y, to.y, t));
+    this.group.rotation.y = c.heading + turn * t;
+    this.piles.forEach((p, i) => p.show(Math.min(CartView.PILE, Math.max(0, c.trays - i * CartView.PILE))));
+  }
+}
 
 /** A screen of the plant's office software: `kind` 0 trends, 1 a table, 2 a document. */
 function screen(kind: number): THREE.Material {
@@ -78,6 +163,7 @@ export class FurnitureView {
   readonly group = new THREE.Group();
   /** The part of each chair that swivels. */
   private readonly seats: THREE.Group[] = [];
+  private readonly cart = new CartView();
 
   constructor() {
     const g = new THREE.Group();
@@ -85,7 +171,7 @@ export class FurnitureView {
     this.desk(g);
     this.bench(g);
     batch(g);
-    this.group.add(g);
+    this.group.add(g, this.cart.group);
   }
 
   private chair(g: THREE.Group, x: number, z: number): void {
@@ -176,8 +262,10 @@ export class FurnitureView {
     }
   }
 
-  /** The chairs turn with whoever sits on them. */
-  update(people: readonly PersonFrame[]): void {
+  /** The chairs turn with whoever sits on them, and the cart goes where it is pushed. */
+  update({ a, b, alpha }: { a: Frame; b: Frame; alpha: number }): void {
+    this.cart.update(a.cart, b.cart, alpha);
+    const people: readonly PersonFrame[] = b.people;
     CHAIRS.forEach((c, i) => {
       const p = people.find((q) => q.sit > 0 && Math.hypot(q.x - SIT.back * Math.cos(q.heading) - c.x, q.y - SIT.back * Math.sin(q.heading) - c.y) < 0.2);
       this.seats[i].rotation.y = p ? p.heading : 0;

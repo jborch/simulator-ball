@@ -1,5 +1,6 @@
 // Builds the compact per-frame view of the state that clients render (~30 Hz).
 import type { LineConfig } from './config';
+import { CART } from './floor';
 import { zones } from './guards';
 import type { Frame, RobotFrame, StationFrame } from './protocol';
 import { tubSize } from './cartridges';
@@ -66,6 +67,15 @@ function stationFault(cfg: LineConfig, p: PlantState, i: number): number {
   return k >= 0 ? robots[k].fault : Math.max(0, ...robots.map((r) => r.fault));
 }
 
+/** The cart: in its place, or in front of whoever pushes it. */
+function cartFrame(s: SimState): Frame['cart'] {
+  const { cart, list } = s.people;
+  const by = list.find((p) => p.push);
+  if (cart.at === 'out') return null;
+  const at = by ?? { ...CART.stand, heading: -Math.PI / 2 };
+  return { x: r3(at.x + CART.ahead * Math.cos(at.heading)), y: r3(at.y + CART.ahead * Math.sin(at.heading)), heading: r3(at.heading), trays: cart.trays };
+}
+
 export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   const { plant, plc, mes } = s;
   const zone = zones(cfg);
@@ -97,14 +107,19 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       walked: r3(p.walked),
       sit: r3(p.sit),
       act: p.act,
+      carry: p.carry,
     })),
     door: r3(s.people.door),
-    incidents: plant.incidents.list.map(({ t: _t, left: _left, ...rest }) => ({
+    cart: cartFrame(s),
+    incidents: plant.incidents.list.map(({ t: _t, growth: _g, breaks: _b, work: _w, stop: _stop, seen: _seen, still: _still, ...rest }) => ({
       ...rest,
+      k: r3(rest.k),
       ...(rest.s !== undefined ? { s: mm(rest.s) } : {}),
       ...(rest.offset !== undefined ? { offset: mm(rest.offset) } : {}),
       angle: r3(rest.angle),
     })),
+    incidentStats: { stops: plant.incidents.stops, averted: plant.incidents.averted, natural: plant.incidents.natural },
+    splice: mm(plant.splice),
     epochMs: s.epochMs,
     machine: plc.machine,
     speed: plant.speed,
@@ -136,6 +151,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       // Trays on the conveyor: [position, pens, state 0 moving, 1 being checked, 2 good, 3 rejected].
       line: plant.trayLine.trays.map((t) => [mm(t.x), t.count, t.phase === 'checking' ? 1 : t.ok === null ? 0 : t.ok ? 2 : 3]),
       stacked: plant.trayLine.stacked,
+      waiting: plant.trayLine.waiting,
       stack: plant.tray.stack,
       rejected: plant.trayLine.rejected,
     },

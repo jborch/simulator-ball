@@ -333,9 +333,11 @@ export interface OutTray {
 
 export interface TrayLine {
   trays: OutTray[];
-  /** Good trays on the outfeed stack, and trays pushed into the reject rack. */
+  /** Good trays that have left the line, and trays pushed into the reject rack. */
   stacked: number;
   rejected: number;
+  /** Trays on the outfeed stack, waiting for an operator to collect them. */
+  waiting: number;
   /** Finished checks for the PLC to record (sim times). */
   results: { sr: number | null; count: number; value: number; from: number; to: number }[];
 }
@@ -369,7 +371,7 @@ export interface PlantState {
   orienter: Orienter;
   distribution: Distribution;
   dial: Dial;
-  /** Seconds of work left for the operator to clear each sub-line alarm, 0 when clear. */
+  /** Seconds of work left for the operator to clear each alarm, 0 when clear. */
   alarms: Record<AlarmId, number>;
   /**
    * What the operators are working on right now: ids of robots, feeders and sub-line alarms
@@ -378,6 +380,12 @@ export interface PlantState {
   attended: string[];
   /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open) and which half. */
   guards: { k: number; leaf: Leaf }[];
+  /** Doors where someone is sent to have a look inside, and how long that takes them (s). */
+  checks: { door: number; leaf: Leaf; left: number }[];
+  /** An operator holds the belt, to take something off it. */
+  beltHeld: boolean;
+  /** Loop position of the belt's splice, which goes round with it. */
+  splice: number;
   bins: Record<string, number>;
   feeders: Feeder[];
   cartridges: CartridgeCell;
@@ -464,8 +472,10 @@ export interface PlcState {
   autoNext: boolean;
   /** Feeder jam state last seen, to emit events on change. */
   jammed: Record<string, boolean>;
-  /** Sub-line alarms and EM00's drop count last seen, to emit events on change. */
+  /** Alarms and EM00's drop count last seen, to emit events on change. */
   alarms: Record<string, boolean>;
+  /** Movers reported stuck, and the station they were on their way to. */
+  stuck: { moverId: number; process: string }[];
   misses: number;
   /** When each guard door was opened (sim time), null while it is shut. */
   doors: (number | null)[];
@@ -541,10 +551,16 @@ export type StationCode =
   | 'orienterFault'
   | 'orienterFaultCleared'
   | 'destackerEmpty'
-  | 'destackerRefilled';
+  | 'destackerRefilled'
+  | 'trayJam'
+  | 'trayJamCleared'
+  | 'beltFault'
+  | 'beltFaultCleared'
+  | 'moverJam'
+  | 'moverJamCleared';
 
-/** Sub-line equipment that stops on a fault or an empty consumable until the operator has seen to it. */
-export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker';
+/** Equipment (but for robots and feeders) that stops on a fault or an empty consumable until the operator has seen to it. */
+export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker' | 'trayJam' | 'belt';
 
 export interface StationEvent {
   kind: 'station';

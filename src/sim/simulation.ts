@@ -3,6 +3,7 @@ import { createPlant, stepPlant } from './plant';
 import { applyCommand } from './commands';
 import { buildFrame } from './frame';
 import { createPlc, scanPlc } from './plc';
+import type { IncidentChange } from './incidents';
 import type { Command, Frame } from './protocol';
 import { createPeople, shiftAt, stepPeople, updateScene } from './people';
 import type { SceneState, SimEvent, SimState } from './types';
@@ -20,6 +21,8 @@ export interface SimOptions {
   shift?: SceneState['shiftMode'];
   /** The hall's local clock, ms ahead of UTC. */
   localOffsetMs?: number;
+  /** Visible incidents happen by themselves (with faults on). Default: yes. */
+  incidents?: boolean;
 }
 
 /** Headless line: plant + PLC + MES, stepped in fixed increments. Pure; no timers or DOM. */
@@ -49,6 +52,7 @@ export class Simulation {
       plc: createPlc(this.cfg),
       mes: { identifiers: {}, good: 0, rejected: 0, rejectsByCause: {}, movers: {}, retests: 0, events: [] },
     };
+    this.state.plant.incidents.natural = opts.incidents ?? true;
     this.stepsPerScan = Math.round(this.cfg.plcScan / this.cfg.plantDt);
   }
 
@@ -80,6 +84,13 @@ export class Simulation {
     const e = this.state.mes.events;
     this.state.mes.events = [];
     return e;
+  }
+
+  /** What has happened to the visible incidents since the last call. */
+  drainIncidents(): IncidentChange[] {
+    const log = this.state.plant.incidents.log;
+    this.state.plant.incidents.log = [];
+    return log;
   }
 
   frame(): Frame {

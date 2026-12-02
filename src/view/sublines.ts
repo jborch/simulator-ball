@@ -17,6 +17,7 @@ import { FeederView, RING_FLASH, RING_IDLE, RobotView, ringLight } from './devic
 import { miniConveyor } from './conveyor';
 import { housingPart, showLabel } from './movers';
 import type { Models } from './models';
+import { LabelWeb, wearOf } from './wear';
 
 export class SpringBaseLineView {
   readonly group = new THREE.Group();
@@ -189,7 +190,7 @@ export class SpringBaseLineView {
   update(f: Frame, t: number): void {
     const d = this.cfg.distribution;
     const fd = f.feeders.find((x) => x.id === this.cfg.orienter.feeder);
-    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''));
+    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''), wearOf(f, 'crookedPart', fd?.id ?? ''));
 
     const { phase, progress } = f.orienter;
     this.chuckPart.visible = phase !== 'idle';
@@ -229,6 +230,8 @@ export class HousingDialView {
   private readonly disc = new THREE.Group();
   private readonly housings: THREE.Object3D[] = [];
   private readonly applicatorPad: THREE.Group;
+  private readonly applicator = new THREE.Group();
+  private web: LabelWeb | null = null;
   private readonly ring: THREE.MeshStandardMaterial;
   private readonly ejector: THREE.Group;
   private readonly rejects: HTMLElement;
@@ -368,7 +371,7 @@ export class HousingDialView {
     // EM31: print-and-apply unit on a post: base plate, print module, label roll and liner
     // rewind, peel plate, and a pad that presses the label on.
     const [la, lr] = this.at(d.positions.label, 0.055);
-    const applicator = new THREE.Group();
+    const { applicator } = this;
     block(applicator, 0, 0.068, 0.008, 0.084, 0.124, 0.008, M.frame);
     block(applicator, 0, 0.048, -0.007, 0.056, 0.054, 0.022, M.camera);
     block(applicator, 0, 0.074, -0.0181, 0.044, 0.002, 0.0002, finish.zinc);
@@ -482,7 +485,9 @@ export class HousingDialView {
   update(f: Frame, t: number): void {
     const d = this.cfg.dial;
     const fd = f.feeders.find((x) => x.id === d.feeder);
-    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''));
+    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''), wearOf(f, 'crookedPart', fd?.id ?? ''));
+    const web = wearOf(f, 'labelWeb', 'label');
+    if (web > 0 || this.web) (this.web ??= new LabelWeb(this.applicator)).update(web, [-0.014, 0.08], [0.026, 0.09], -0.0135, t);
     const { slots, labels, turn, active } = f.dial;
     this.disc.rotation.y = (turn * 2 * Math.PI) / d.nests;
     this.housings.forEach((h, pos) => {

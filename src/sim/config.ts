@@ -195,6 +195,11 @@ export const LINE = {
     /** Where the destacker stands, EM61's camera, and the end of the conveyor (along a). */
     destack: -0.12, end: 0.44,
     speed: 0.15, pitch: 0.12,
+    /**
+     * The outfeed stack of good trays, past the end: an operator is called to collect them once there
+     * are this many, and it has room for this many (then the tray line waits). Taking them takes `collect` s.
+     */
+    stackAt: 0.12, callAt: 6, room: 12, collect: 6,
     /** Stack of empty trays the destacker holds (refilled by the operator, never runs out here). */
     stack: 8,
     check: { id: 'EM61', name: 'Tray inspection', unit: 'UN03', a: 0.22, mech: 1.0, fixed: 1.0,
@@ -257,14 +262,14 @@ export const LINE = {
    */
   faults: {
     enabled: true,
-    /** Probability that feeding one part jams the bowl (four bowls: about 6 jams an hour in all). */
-    feederJamPerPart: 1 / 600,
+    /** Probability that feeding one part jams the bowl (four bowls: about 5 jams an hour in all). */
+    feederJamPerPart: 1 / 700,
     feederRepair: [10, 50] as [number, number],
     /**
-     * Mean operating seconds (robot busy) between axis faults, per robot. With 17 robots that is
-     * about 7 axis faults an hour on the line, as v1 had with half as many robots.
+     * Mean operating seconds (robot busy) between axis faults, per robot: about 5 an hour on the
+     * line. Others come with signs a camera can see (`incidents` below), about 2 an hour.
      */
-    robotMtbf: 3000,
+    robotMtbf: 4200,
     robotRepair: [20, 80] as [number, number],
     /** Probability that a placed part doesn't seat and is lost. */
     misplaceRate: 0.003,
@@ -283,8 +288,36 @@ export const LINE = {
     trayStack: 20,
     stackRefill: [20, 50] as [number, number],
     /** Probability that an EM14 press stroke overloads (the press stops until reset), and the reset time. */
-    pressOverload: 0.002,
+    pressOverload: 0.0015,
     overloadRepair: [20, 80] as [number, number],
+    /** Freeing a mover stuck on the belt, a tray stuck in the destacker, and mending the belt. */
+    jamRepair: [15, 40] as [number, number],
+    trayJamRepair: [10, 50] as [number, number],
+    beltRepair: [60, 120] as [number, number],
+  },
+  /**
+   * Visible incidents (incidents.ts): what a camera sees before the line stops. They happen by
+   * themselves when faults are on, in view of a station camera. Only while the line runs.
+   */
+  incidents: {
+    perHour: { gradual: 4, sudden: 2 },
+    /** How often each happens, relative to the others of its sort. */
+    gradual: { looseHose: 1, oilLeak: 1, looseGripper: 1, debris: 1, crookedPart: 1.5, labelWeb: 0.8, trayStack: 0.8, dragging: 1, beltSplice: 0.4 },
+    sudden: { loosePen: 1, droppedPart: 1, tiltedPen: 1, missingSpring: 0.6, emptyMover: 0.4 },
+    /** Stations the cameras are at. */
+    stations: ['EM11', 'EM14B', 'EM40', 'EM41', 'EM60'],
+    /** Seconds of running a gradual one takes to develop in full. */
+    develops: [360, 1200] as [number, number],
+    /** Work to put one right before it has stopped anything, and to pick up something out of place (s). */
+    care: [8, 20] as [number, number],
+    pickUp: [3, 6] as [number, number],
+    /** Repairs take this much longer when it has been left until it broke. */
+    damage: 1.5,
+    /**
+     * Probability that a robot runs into it each time it comes down on the mover (missingSpring: that
+     * an EM14 press goes through to its stop), and that a loose pen catches on a gate it passes.
+     */
+    strike: { droppedPart: 0.12, tiltedPen: 0.35, emptyMover: 0.2, missingSpring: 0.5, loosePen: 0.05 },
   },
   batch: {
     /**

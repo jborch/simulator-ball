@@ -7,6 +7,7 @@ import type { Frame, PersonFrame } from '../sim/protocol';
 import { SIT } from '../sim/floor';
 import { lerp } from './build';
 import { contactPatch } from './hall';
+import { trayPile } from './furniture';
 import { hardware } from './hardware';
 import type { Sample } from './interp';
 import { fabricTexture } from './textures';
@@ -46,7 +47,9 @@ class Operator {
   private readonly tablet: THREE.Object3D;
   /** 0..1, easing toward what the simulation says: walking, and what the hands do. */
   private walk = 0;
-  private readonly doing = { read: 0, type: 0, work: 0 };
+  private readonly doing = { read: 0, type: 0, work: 0, carry: 0, push: 0 };
+  /** The trays in their hands. */
+  private readonly trays = trayPile();
 
   constructor(
     private readonly id: number,
@@ -82,7 +85,7 @@ class Operator {
       this.legs.push({ thigh, shin });
     }
     this.tablet = hardware('Tablet');
-    this.body.add(this.tablet);
+    this.body.add(this.tablet, this.trays.group);
     // Garments share their finish across one operator, with subtle variation between operators.
     const fabric = (zip: boolean) =>
       new THREE.MeshPhysicalMaterial({ color: clothes, map: fabricTexture(zip), roughness: 0.82, sheen: 0.6, sheenRoughness: 0.7, sheenColor: 0xffffff });
@@ -106,8 +109,11 @@ class Operator {
     toward('read', ['read']);
     toward('type', ['type']);
     toward('work', ['work', 'door']);
+    toward('carry', ['carry']);
+    toward('push', ['push']);
     const { walk } = this;
-    const { read, type, work } = this.doing;
+    const { read, type, work, carry, push } = this.doing;
+    const busy = read + type + work + carry + push;
     const sit = smooth(p.sit);
     const phase = (p.walked / STEP) * Math.PI;
     const idle = t * 1.7 + this.id * 1.9;
@@ -142,13 +148,17 @@ class Operator {
       // Each pose: upper arm forward and out, elbow bent and turned in, palm turned (+ up, - down).
       const poses: [number, number[]][] = [
         // Hanging, or swinging with the walk; the elbow bends more on the forward swing.
-        [Math.max(0, 1 - read - type - work), [a, 0.07, -0.22 - Math.max(0, -a) * 0.5, 0, 0.15]],
+        [Math.max(0, 1 - busy), [a, 0.07, -0.22 - Math.max(0, -a) * 0.5, 0, 0.15]],
         // Palms turned up under the tablet's edges.
         [read, [-0.34 + sway, 0.12, -1.16 - sway, 0.42, 0.75]],
         // Forearms level over the desk, fingers going.
         [type, [-0.36, 0.1, -1.2 + Math.sin(t * 9 + k * 2.1 + this.id) * 0.02, 0.3, -1.2]],
         // Reaching in at belt height, the hands by turns.
         [work, [-0.8 + Math.sin(t * 1.3 + k * 2.4 + this.id) * 0.14, 0.04, -0.45 + Math.sin(t * 2.1 + k * 1.7 + this.id) * 0.2, 0.2, -0.6]],
+        // Forearms level under the trays, held close.
+        [carry, [-0.1, 0.06, -1.42 + Math.sin(phase * 2) * 0.015 * walk, 0.12, 1.2]],
+        // Both hands on the cart's handle.
+        [push, [-0.52, 0.06, -0.62, 0.02, -1.3]],
       ];
       const sum = poses.reduce((n, [w]) => n + w, 0);
       const v = [0, 1, 2, 3, 4].map((i) => poses.reduce((n, [w, q]) => n + w * q[i], 0) / sum);
@@ -157,7 +167,7 @@ class Operator {
       this.forearms[k].rotation.y = side * v[4];
     });
     const look = Math.sin(idle * 0.23);
-    const still = Math.max(0, 1 - read - type - work);
+    const still = Math.max(0, 1 - busy);
     this.head.rotation.set(0.06 + read * (0.36 + Math.sin(idle * 0.4) * 0.03) + type * 0.12 + work * 0.3, look * (0.25 * (1 - walk) * still + 0.06 * (1 - still)), 0);
 
     // The HMI: at the hip, or between the palms, screen tilted up toward the face.
@@ -168,6 +178,8 @@ class Operator {
     held.y += 0.01;
     this.tablet.position.copy(HOLSTER).lerp(held, read);
     this.tablet.quaternion.copy(CARRIED).slerp(READ, read);
+    this.trays.show(p.carry);
+    this.trays.group.position.set(0, held.y + 0.035, held.z + 0.04);
   }
 }
 

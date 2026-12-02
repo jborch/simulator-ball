@@ -119,14 +119,14 @@ function loop() {
     simT = sample.t;
     scene.update(sample.b);
     people.update(sample, dt);
-    furniture.update(sample.b.people);
+    furniture.update(sample);
     stage.hall.door(doorAt(sample));
     incidents.update(sample.b.incidents);
     if (fx) {
       fx.setSeed(sample.b.scene.seed);
       fx.exposure = scene.exposure;
     }
-    line.update(sample, frames, dt);
+    line.update(sample, frames);
     if (now - lastHud > 0.1) {
       lastHud = now;
       hud.update(sample.b);

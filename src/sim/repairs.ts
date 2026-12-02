@@ -1,8 +1,9 @@
-// What stops and waits for an operator: robots, feeders and sub-line equipment. Each stop has an
+// What stops and waits for an operator: robots, feeders and other equipment. Each stop has an
 // amount of work, in seconds, which only goes down while someone is at it (`PlantState.attended`,
 // set by people.ts).
 import type { LineConfig } from './config';
 import { nextFailure } from './devices';
+import { repaired, stepCare } from './incidents';
 import type { RngState } from './rng';
 import type { AlarmId, PlantState } from './types';
 
@@ -12,7 +13,12 @@ import type { AlarmId, PlantState } from './types';
  */
 export function stepRepairs(p: PlantState, cfg: LineConfig, rng: RngState, dt: number): void {
   if (p.attended.length === 0) return;
-  const work = (id: string, left: number) => (left > 0 && p.attended.includes(id) ? Math.max(0, left - dt) : left);
+  const work = (id: string, left: number) => {
+    if (left === 0 || !p.attended.includes(id)) return left;
+    const now = Math.max(0, left - dt);
+    if (now === 0) repaired(p, id);
+    return now;
+  };
   p.stations.forEach((st, i) =>
     st.robots.forEach((r, k) => {
       const left = work(cfg.stations[i].robots![k].id, r.fault);
@@ -33,4 +39,5 @@ export function stepRepairs(p: PlantState, cfg: LineConfig, rng: RngState, dt: n
     }
     p.alarms[id] = left;
   }
+  stepCare(p, dt);
 }
