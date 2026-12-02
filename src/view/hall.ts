@@ -1,13 +1,12 @@
 // A panel-built production room with flush observation glazing onto a second
 // service gallery. The shell cuts away as the operator orbits outside it.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { applyContactMap } from './occlusion';
 import { backdrop } from './contact';
 import { mat } from './build';
 import { clearMaterial } from './clear';
 import { batch, block, plate, round } from './hardware';
-import { CHAIRS, DOOR, SIT } from '../sim/floor';
+import { DOOR } from '../sim/floor';
 
 function canvasMap(size: number, paint: (ctx: CanvasRenderingContext2D) => void): THREE.Texture {
   // No DOM in unit tests, which only need the geometry: an empty texture there.
@@ -124,8 +123,6 @@ const conduit = hall(0x8e9493, { roughness: 0.5, metalness: 0 });
 const outletFace = hall(0x4d5a8a, { roughness: 0.5, metalness: 0 });
 
 const lobbyWall = hall(0xb9bdb8, { roughness: 0.5, metalness: 0 });
-const vinyl = hall(0x2c4a63, { roughness: 0.52, metalness: 0 });
-const stainlessTop = hall(0xbcc2c4, { roughness: 0.3, metalness: 0.9 });
 
 /** Wall clock: white dial, black hands and ticks, aluminium bezel. Faces +z. */
 function clock(g: THREE.Group, x: number, y: number, z: number): void {
@@ -488,50 +485,12 @@ export class Airlock {
   }
 }
 
-/** The operators' chairs, and a small table with the shift log between two of them. */
-function seating(scene: THREE.Scene): void {
-  const g = new THREE.Group();
-  const seatTop = 0.8 - SIT.drop - 0.005;
-  for (const c of CHAIRS) {
-    const chair = new THREE.Group();
-    chair.position.set(c.x, 0, -c.y);
-    // Built facing +x, like the people sitting on them.
-    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.07, 0.47, 4, 0.03), vinyl);
-    seat.position.set(0.04, seatTop - 0.035, 0);
-    const rest = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.42, 0.42, 4, 0.024), vinyl);
-    rest.position.set(-0.2, seatTop + 0.33, 0);
-    rest.rotation.z = 0.12;
-    for (const m of [seat, rest]) m.castShadow = m.receiveShadow = true;
-    chair.add(seat, rest);
-    block(chair, -0.2, seatTop + 0.06, 0, 0.02, 0.36, 0.06, trim).rotation.z = 0.08;
-    block(chair, -0.06, seatTop - 0.085, 0, 0.3, 0.03, 0.2, dark);
-    round(chair, 0, 0.24, 0, 0.026, seatTop - 0.28, trim, 16);
-    round(chair, 0, 0.1, 0, 0.04, 0.06, dark, 16);
-    for (let k = 0; k < 5; k++) {
-      const a = (k / 5) * Math.PI * 2 + 0.3;
-      const spoke = block(chair, Math.cos(a) * 0.14, 0.085, -Math.sin(a) * 0.14, 0.28, 0.026, 0.04, trim);
-      spoke.rotation.y = a;
-      const castor = round(chair, Math.cos(a) * 0.27, 0.03, -Math.sin(a) * 0.27, 0.029, 0.034, dark, 16);
-      castor.rotation.set(Math.PI / 2, 0, a);
-    }
-    g.add(chair);
-    contactPatch(chair, 0, 0.003, 0, 0.95, 0.95);
-  }
-  const t = { x: CHAIRS[0].x - 0.05, z: -(CHAIRS[0].y + CHAIRS[1].y) / 2 };
-  round(g, t.x, 0.5, t.z, 0.17, 0.018, stainlessTop, 32);
-  round(g, t.x, 0.25, t.z, 0.018, 0.48, trim, 16);
-  round(g, t.x, 0.008, t.z, 0.13, 0.016, trim, 32);
-  block(g, t.x, 0.522, t.z, 0.17, 0.024, 0.12, safetyRed);
-  scene.add(g);
-}
-
 export class Hall {
   private readonly airlock = new Airlock();
   private readonly cuts: { g: THREE.Group; normal: THREE.Vector3; limit: number }[] = [];
   constructor(scene: THREE.Scene) {
     scene.add(floor());
     scene.add(this.airlock.group);
-    seating(scene);
     const marks = new THREE.Group();
     const yellow = mat(0xc7ab59, { roughness: 0.64 });
     for (const z of [-2.03, 2.03]) block(marks, 0, 0.001, z, 7.34, 0.001, 0.048, yellow);

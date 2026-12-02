@@ -74,12 +74,16 @@ describe('faults', () => {
     s.command({ type: 'fault', target: 'bodies' });
     const feeder = s.state.plant.feeders.find((f) => f.id === 'bodies')!;
     const fedAtJam = feeder.fed;
+    // Nobody comes for a while: the station uses up what is on the track.
+    const crew = s.state.people.list;
+    s.state.people.list = [];
     let starved = false;
-    const es = untilCleared(s, () => feeder.jam, () => {
+    const es = collect(s, 30, () => {
       if (s.state.plc.stations[idx('EM11')].status === 'starved') starved = true;
-      expect(feeder.fed).toBe(fedAtJam);
     });
     expect(starved).toBe(true);
+    s.state.people.list = crew;
+    es.push(...untilCleared(s, () => feeder.jam, () => expect(feeder.fed).toBe(fedAtJam)));
     expect(stationEvents(es).some((e) => e.message.startsWith('Feeder jam (bodies)'))).toBe(true);
     collect(s, 10);
     expect(feeder.fed).toBeGreaterThan(fedAtJam);

@@ -236,23 +236,50 @@ through the airlock door in the back left corner, and only when it is shut behin
 | Evening | 14–22 | 3 |
 | Night | 22–06 | 2 |
 
-- **Waiting:** the operators sit on the chairs by the door. Every minute or two one of them walks
-  once round the line.
-- **Calls:** when a robot is down, a feeder jams or a sub-line raises an alarm, the nearest free
-  operator walks over, stands there until it is cleared (partly blocking the view behind) and
-  goes back to a chair.
+- **In between:** each shift works in its own way (`STYLE` in `src/sim/people.ts`). The **day** shift
+  mostly sits at the computers, works at the test bench or is out of the hall on an errand, and
+  rarely walks the line. The **evening** shift does some of each. The **night** shift mostly walks
+  round the line and looks at the machines.
+- **Calls:** when a robot is down, a feeder jams or a sub-line raises an alarm, the operator who can
+  be there first goes, opens the guard door, fixes it, shuts the door and has a last look. Someone
+  at the computer or the test bench first has to leave what they're doing.
 - **Handover:** the new crew comes in, the two shifts talk for a moment, and the old crew goes home.
   Anyone still at a station finishes there first.
 
 Shifts go by the server's local time. Pick one under **Shift** in the panel (or with `SCENE_SHIFT`)
 to see a handover now or to stay on one shift.
 
-**Stops last until someone has fixed them.** A fault, jam or alarm has an amount of work
-(10–80 s, `faults` in `src/sim/config.ts`), and it only goes down while an operator stands there
-working on it (also during an E-stop). So a stop lasts longer the further away the nearest free operator is, and longer
-still when they are all busy: each operator does one thing at a time, then takes the next call at
-the same machine, unless another has waited more than 45 s. Otherwise the oldest call goes first. With fewer people at night, stops pile up more easily. The panel and the labels
-say *operator called* until someone is there, and then count down the work left.
+**Stops last until someone has fixed them** (`src/sim/repairs.ts`). A fault, jam or alarm has an
+amount of work (10–80 s, `faults` in `src/sim/config.ts`), and it only goes down while an operator
+works behind the open door (also during an E-stop). So a stop lasts longer the further away they
+are, the more they are in the middle of something else, and the busier the crew is. Each operator
+does one thing at a time, then takes the next call behind the same door, unless another has waited
+more than 45 s. Otherwise the oldest call goes first. The panel and the labels say *operator called*
+until someone is at work, and then count down the work left.
+
+No downtime is set per shift: it follows from the above. In simulation (48 hours of each shift, 18
+calls an hour) it took this long on average from a call until someone was at work behind the door:
+
+| Day | Evening | Night |
+| --- | --- | --- |
+| 20 s | 14 s | 11 s |
+
+The night shift is quickest although there are only two of them, because they are already up and
+near the machines. The repair itself takes the same work on every shift.
+
+## Enclosure and guard doors
+
+The whole line is enclosed: glazed walls, closed bays round the ends of the loop and a clear roof
+(`src/view/enclosure.ts`). Each of the eight machines has a guard door with two sliding leaves
+(`src/sim/guards.ts`), numbered in the direction the movers run from the infeed. Every time an
+operator works on the line, one is opened and shut again.
+
+- **Interlock:** while a door is open, the robots (and the housing dial, orienter, cartridge cell or
+  tray line) behind it stand still, so fixing one thing also stops its neighbours. Their stations
+  show *guard door open*. The belt, the part bowls and the cameras go on.
+- **CATCH.AI:** each door is a device (`L07-UN01-DOOR1` … `L07-UN03-DOOR8`) with the Boolean property
+  **Door Open** and the events **Door Opened** and **Door Closed** (which says how long it was open).
+  All doors also report their state when reporting starts.
 
 ## How it fits together
 
@@ -321,8 +348,9 @@ backoff.
 | `plc.ts` | PLC scan: machine states, batch run-out, fault reporting, station state machines |
 | `commands.ts` | Operator commands and which machine states accept them |
 | `incidents.ts` | Visible incidents: loose pens, dropped parts, missing springs, tilted or lost pens, jams |
-| `people.ts` | The operators: shifts and handover, chairs, calls, rounds, the airlock door |
-| `floor.ts`, `cells.ts` | Floor plan: door, chairs, walkways and the way between places; the machine bases |
+| `people.ts` | The operators: shifts and how each works, handover, calls, the airlock and guard doors |
+| `guards.ts` | The enclosure's guard doors, and which equipment is behind which |
+| `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, walkways and the way between places; the machine bases |
 | `repairs.ts` | Works off robot faults, jams and alarms while an operator is at them |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
 | `machine.ts` | Small shared helpers (events, machine state, batches, ids) |
@@ -349,8 +377,10 @@ The browser uses only the config, geometry, protocol types and the command table
 | `capture.ts` | Capture mode for the RTSP streams: fixed-rate rendering, optional timestamp, MediaRecorder |
 | `camerafx.ts` | Camera realism: mount offset and shake, lens, motion blur, flicker, gain and sensor noise |
 | `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear |
-| `people.ts` | Draws the operators: walking, reading the HMI, sitting |
-| `hall.ts` | The hall: walls, floor, the airlock door and the chairs |
+| `people.ts` | Draws the operators: walking, reading the HMI, working, sitting, typing |
+| `enclosure.ts` | Walls, end bays and roof round the line, and the sliding guard doors |
+| `furniture.ts` | The swivel chairs, the desk with its computers and the test bench |
+| `hall.ts` | The hall: walls, floor and the airlock door |
 | `incidents.ts` | Draws the visible incidents and how they change a mover |
 
 ### `src/catchai` (reporting, runs on the server)

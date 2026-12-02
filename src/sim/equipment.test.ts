@@ -188,6 +188,8 @@ test('the spring base presses pass no movers on to a faulted EM14D, and keep wor
   for (let t = 0; t < 60 && d.step !== 'idle'; t += 0.01) s.advance(0.01);
   expect(d.step).toBe('idle');
   const promised = d.reserved;
+  // With nobody to come and open the guard door, which would stop all four presses.
+  s.state.people.list = [];
   expect(s.command({ type: 'fault', target: 'EM14D' })).toBe(true);
   const robotD = s.state.plant.stations[idx('EM14D')].robots[0];
   const before = others.map((x) => x.stats.cycles);

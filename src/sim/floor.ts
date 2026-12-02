@@ -23,30 +23,54 @@ export const AIRLOCK: readonly Spot[] = [
 
 /** How far the body moves back from the feet, and down, when someone sits down. */
 export const SIT = { back: 0.42, drop: 0.36 } as const;
-/** Chairs in a row facing the line (+x). `x`, `y` is the middle of the seat. */
+/**
+ * Chairs in a row facing the line (+x), each with a computer on the desk behind it: whoever works at
+ * it swivels round. `x`, `y` is the middle of the seat.
+ */
 export const CHAIRS: readonly Spot[] = [3.15, 4.05, 4.95].map((y) => ({ x: -6.7, y }));
+/** The desk behind the chairs: its front and back edge (x) and its ends (y). */
+export const DESK = { front: -7.02, back: -7.72, from: 2.7, to: 5.4, top: 0.75 } as const;
 /**
  * Where the next shift stands during the handover, in front of the chairs. The first row is enough
  * unless the shifts change in quick succession; the others are reached from the aisle, so they fill
  * from the far end.
  */
 export const HANDOVER: readonly Spot[] = Array.from({ length: 9 }, (_, i) => ({ x: -4.6 + 0.8 * Math.floor(i / 3), y: 4.0 + 0.75 * (i < 3 ? i : 2 - (i % 3)) }));
+/** Test bench at the end wall, between two of its doors, and where people stand at it (facing -x). */
+export const BENCH = { front: -8.3, back: -8.9, from: -3.4, to: -1.6, top: 0.95 } as const;
+export const BENCH_PLACES: readonly Spot[] = [
+  { x: -7.95, y: -2.05 },
+  { x: -7.95, y: -2.95 },
+];
 
-/** Walkway from the airlock door to the line, ending at a corner of the aisle round it. */
-const SPINE: readonly Spot[] = [
-  { x: DOOR.x, y: DOOR.wall },
-  { x: DOOR.x, y: 5.85 },
-  { x: -5.5, y: 5.85 },
-  { x: -5.5, y: 3.1 },
-  { x: -4.6, y: 3.1 },
+/** Walkways: from the airlock door past the chairs, to the test bench, and the aisle round the line. */
+const NODES = {
+  door: { x: DOOR.x, y: DOOR.wall },
+  inside: { x: DOOR.x, y: 5.85 },
+  turn: { x: -5.5, y: 5.85 },
+  chairs: { x: -5.5, y: 3.1 },
+  side: { x: -5.5, y: -2.5 },
+  bench: { x: -7.5, y: -2.5 },
+  r0: { x: -4.6, y: 3.1 },
+  r1: { x: 4.6, y: 3.1 },
+  r2: { x: 4.6, y: -3.1 },
+  r3: { x: -4.6, y: -3.1 },
+  r4: { x: -4.6, y: -2.5 },
+} as const satisfies Record<string, Spot>;
+type Node = keyof typeof NODES;
+/** The aisle round the line, in order (a closed loop). */
+const RING: readonly Node[] = ['r0', 'r1', 'r2', 'r3', 'r4'];
+const EDGES: readonly (readonly [Node, Node])[] = [
+  ['door', 'inside'],
+  ['inside', 'turn'],
+  ['turn', 'chairs'],
+  ['chairs', 'r0'],
+  ['chairs', 'side'],
+  ['side', 'bench'],
+  ['side', 'r4'],
+  ...RING.map((n, i) => [n, RING[(i + 1) % RING.length]] as const),
 ];
-/** The aisle round the line (a closed loop), starting where the walkway joins it. */
-const RING: readonly Spot[] = [
-  { x: -4.6, y: 3.1 },
-  { x: 4.6, y: 3.1 },
-  { x: 4.6, y: -3.1 },
-  { x: -4.6, y: -3.1 },
-];
+const FIRST_RING = EDGES.length - RING.length;
 /** People keep this far to the right of the middle of a walkway, so they pass each other. */
 const LANE = 0.28;
 /** Corners are rounded over this distance. */
@@ -55,41 +79,56 @@ const CORNER = 0.45;
 const dist = (a: Spot, b: Spot) => Math.hypot(a.x - b.x, a.y - b.y);
 const mix = (a: Spot, b: Spot, t: number): Spot => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 
-/** Nearest point of a polyline: how far along it, and how far away it is. */
-function project(line: readonly Spot[], p: Spot): { u: number; d: number; at: Spot } {
-  let best = { u: 0, d: Infinity, at: line[0] };
-  let start = 0;
-  for (let i = 1; i < line.length; i++) {
-    const a = line[i - 1];
-    const b = line[i];
+/** Nearest point on the walkways. */
+function project(p: Spot): { edge: number; at: Spot; d: number } {
+  let best = { edge: 0, at: p, d: Infinity };
+  EDGES.forEach(([m, n], edge) => {
+    const [a, b] = [NODES[m], NODES[n]];
     const len = dist(a, b);
     const t = Math.min(1, Math.max(0, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (len * len)));
     const at = mix(a, b, t);
     const d = dist(at, p);
-    if (d < best.d) best = { u: start + t * len, d, at };
-    start += len;
-  }
+    if (d < best.d - 1e-9) best = { edge, at, d };
+  });
   return best;
 }
 
-/** The corners of a polyline passed going from `u0` to `u1` (either way). */
-function corners(line: readonly Spot[], u0: number, u1: number): Spot[] {
-  const out: Spot[] = [];
-  let u = 0;
-  for (let i = 1; i < line.length; i++) {
-    u += dist(line[i - 1], line[i]);
-    if (u > Math.min(u0, u1) + 1e-6 && u < Math.max(u0, u1) - 1e-6) out.push(line[i]);
+/** Whether edge `e` may be walked from its first to its second end (or back), going `dir` round the line. */
+const allowed = (e: number, forwards: boolean, dir?: 1 | -1) => e < FIRST_RING || !dir || forwards === dir > 0;
+
+/** Shortest way along the walkways between two points on them (the corners passed), going `dir` round the line. */
+function between(from: ReturnType<typeof project>, to: ReturnType<typeof project>, dir?: 1 | -1): Spot[] {
+  if (from.edge === to.edge) {
+    const a = NODES[EDGES[from.edge][0]];
+    if (allowed(from.edge, dist(a, to.at) >= dist(a, from.at) - 1e-9, dir)) return [];
   }
-  return u0 <= u1 ? out : out.reverse();
-}
-
-const LOOP = [...RING, RING[0]];
-const LOOP_LENGTH = LOOP.slice(1).reduce((sum, p, i) => sum + dist(LOOP[i], p), 0);
-
-/** Along the aisle from `u0` to `u1`, in direction `dir`. */
-function around(u0: number, u1: number, dir: 1 | -1): Spot[] {
-  if (dir > 0 ? u1 >= u0 : u1 <= u0) return corners(LOOP, u0, u1);
-  return dir > 0 ? [...corners(LOOP, u0, LOOP_LENGTH), RING[0], ...corners(LOOP, 0, u1)] : [...corners(LOOP, u0, 0), RING[0], ...corners(LOOP, LOOP_LENGTH, u1)];
+  // Dijkstra over the few corners there are.
+  const cost = new Map<Node, { d: number; via: Node | null }>();
+  const done = new Set<Node>();
+  const reach = (n: Node, d: number, via: Node | null) => {
+    if (d < (cost.get(n)?.d ?? Infinity)) cost.set(n, { d, via });
+  };
+  const [s0, s1] = EDGES[from.edge];
+  if (allowed(from.edge, false, dir)) reach(s0, dist(from.at, NODES[s0]), null);
+  if (allowed(from.edge, true, dir)) reach(s1, dist(from.at, NODES[s1]), null);
+  for (;;) {
+    const next = [...cost].filter(([n]) => !done.has(n)).sort((a, b) => a[1].d - b[1].d)[0];
+    if (!next) break;
+    const [n, { d }] = next;
+    done.add(n);
+    EDGES.forEach(([a, b], e) => {
+      if (a === n && allowed(e, true, dir)) reach(b, d + dist(NODES[a], NODES[b]), n);
+      if (b === n && allowed(e, false, dir)) reach(a, d + dist(NODES[a], NODES[b]), n);
+    });
+  }
+  const [e0, e1] = EDGES[to.edge];
+  const ends: [Node, boolean][] = [[e0, true], [e1, false]];
+  const last = ends
+    .filter(([n, forwards]) => cost.has(n) && allowed(to.edge, forwards, dir))
+    .sort((a, b) => cost.get(a[0])!.d + dist(NODES[a[0]], to.at) - cost.get(b[0])!.d - dist(NODES[b[0]], to.at))[0][0];
+  const out: Spot[] = [];
+  for (let n: Node | null = last; n; n = cost.get(n)!.via) out.unshift(NODES[n]);
+  return out;
 }
 
 /** Moves each inner point of a path to the right-hand lane (the ends stay where they are). */
@@ -130,30 +169,16 @@ function distinct(path: Spot[]): Spot[] {
 
 /**
  * The way from one place in the hall to another along the walkways, without the starting point.
- * `lap`: go once round the line on the way, in that direction.
+ * `dir`: only walk round the line in that direction; `lap`: go all the way round it once.
  */
-export function route(from: Spot, to: Spot, lap?: 1 | -1): Spot[] {
-  const a = { s: project(SPINE, from), r: project(LOOP, from) };
-  const b = { s: project(SPINE, to), r: project(LOOP, to) };
-  const aSpine = a.s.d < a.r.d;
-  const bSpine = b.s.d < b.r.d;
-  const end = SPINE.slice(1).reduce((sum, p, i) => sum + dist(SPINE[i], p), 0);
-  const mid: Spot[] = [];
+export function route(from: Spot, to: Spot, dir?: 1 | -1, lap = false): Spot[] {
+  const a = project(from);
+  const b = project(to);
   // Someone already on the walkway just carries on from where they are.
-  const onto = Math.min(a.s.d, a.r.d) < 0.5 ? [] : [aSpine ? a.s.at : a.r.at];
-  if (aSpine && bSpine && !lap) mid.push(...onto, ...corners(SPINE, a.s.u, b.s.u), b.s.at);
-  else {
-    const u0 = aSpine ? 0 : a.r.u;
-    const u1 = bSpine ? 0 : b.r.u;
-    mid.push(...onto);
-    if (aSpine) mid.push(...corners(SPINE, a.s.u, end), RING[0]);
-    const ahead = (((u1 - u0) % LOOP_LENGTH) + LOOP_LENGTH) % LOOP_LENGTH;
-    if (lap && aSpine && bSpine) mid.push(...(lap > 0 ? RING.slice(1) : RING.slice(1).reverse()));
-    else if (ahead > 1e-6) mid.push(...around(u0, u1, lap ?? (ahead <= LOOP_LENGTH / 2 ? 1 : -1)));
-    if (bSpine) mid.push(RING[0], ...corners(SPINE, end, b.s.u), b.s.at);
-    else mid.push(b.r.at);
-  }
-  return round(distinct(keepRight(distinct([from, ...mid, to])))).slice(1);
+  const onto = a.d < 0.5 ? [] : [a.at];
+  const far = project(NODES.r2);
+  const mid = lap ? [...between(a, far, dir), far.at, ...between(far, b, dir)] : between(a, b, dir);
+  return round(distinct(keepRight(distinct([from, ...onto, ...mid, b.at, to])))).slice(1);
 }
 
 export function pathLength(from: Spot, path: readonly Spot[]): number {

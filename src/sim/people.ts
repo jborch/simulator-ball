@@ -1,22 +1,46 @@
 // The operators in the hall. Each shift has its own crew: they come in through the airlock, take
-// over from the shift before, sit on the chairs when nothing is wrong, walk round the line now and
-// then, and go to a station that calls for an operator. Then they go home through the airlock.
+// over from the shift before, go to whatever calls for an operator and go home through the airlock.
+// In between, the shifts work differently (STYLE): the day shift sits at the computers, works at
+// the test bench and has things to do elsewhere; the night shift mostly walks the line.
 //
-// A stop (robot fault, feeder jam, sub-line alarm) is only worked off while an operator stands at it:
-// `PlantState.attended` lists what they have their hands on. So it lasts longer the further away the
-// nearest free operator is, and longest when they are all busy. One operator does one thing at a time.
+// A stop (robot fault, feeder jam, sub-line alarm) is only worked off while an operator has the guard
+// door open and works behind it: `PlantState.attended` lists what they have their hands on. So it
+// lasts longer the further away the nearest free operator is, the longer they take to leave what they
+// are doing, and longest when they are all busy. One operator does one thing at a time.
 import type { LineConfig } from './config';
-import { cells } from './cells';
-import { AIRLOCK, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
+import { AIRLOCK, BENCH_PLACES, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
+import { GUARD_DOORS, type Leaf, standAt, zones } from './guards';
 import { type RngState, random, uniform } from './rng';
-import { pose } from './track';
 import { type AlarmId, type PlantState, SHIFTS, type Shift, type SimState } from './types';
+
+type Range = [number, number];
 
 /** When each shift starts (local hour) and how many work it. */
 export const SHIFT: Record<Shift, { from: number; to: number; crew: number }> = {
   day: { from: 6, to: 14, crew: 3 },
   evening: { from: 14, to: 22, crew: 3 },
   night: { from: 22, to: 6, crew: 2 },
+};
+
+export interface Style {
+  /** How long they sit down at a time (s), and how likely it is at the computer (else facing the line). */
+  seated: Range;
+  computer: number;
+  /** How long it takes to leave the computer or the test bench when something calls (s). */
+  react: Range;
+  /** What they get up for, by weight: a round of the line, the test bench, or something out of the hall. */
+  round: number;
+  bench: number;
+  errand: number;
+  /** Machines they stop and look at on a round. */
+  stops: Range;
+}
+
+/** How each shift works. */
+export const STYLE: Record<Shift, Style> = {
+  day: { seated: [120, 300], computer: 0.9, react: [5, 15], round: 0.2, bench: 0.45, errand: 0.35, stops: [0, 1] },
+  evening: { seated: [60, 150], computer: 0.5, react: [3, 9], round: 0.6, bench: 0.3, errand: 0.1, stops: [0, 2] },
+  night: { seated: [15, 45], computer: 0.2, react: [1, 4], round: 0.95, bench: 0.05, errand: 0, stops: [2, 5] },
 };
 
 /** The shift working at a local time (ms, as if it were UTC). */
@@ -32,11 +56,31 @@ export function updateScene(s: SimState): void {
   sc.lighting = sc.lightingMode === 'shift' ? sc.shift : sc.lightingMode;
 }
 
+/** A place at a guard door. */
+interface AtDoor {
+  door: number;
+  leaf: Leaf;
+  x: number;
+  y: number;
+}
+
+export interface Call extends AtDoor {
+  /** The robot, feeder or sub-line alarm that has stopped. */
+  id: string;
+}
+
 type Goal =
   | { type: 'seat'; chair: number }
   | { type: 'handover'; spot: number }
-  | { type: 'call'; id: string; x: number; y: number }
-  | { type: 'exit'; slot: number };
+  | ({ type: 'call' } & Call)
+  /** A stop on a round. */
+  | ({ type: 'look' } & AtDoor)
+  | { type: 'bench'; place: number }
+  /** Out through the airlock: home, or on an errand and back later. */
+  | { type: 'exit' | 'errand'; slot: number };
+
+/** What someone does where they are, for drawing: `door` is at a guard door that is moving. */
+export type Act = 'none' | 'read' | 'type' | 'door' | 'work';
 
 export interface Person {
   /** Who it is: the same people work the same shift every day (1–3 day, 4–6 evening, 7–8 night). */
@@ -52,14 +96,20 @@ export interface Person {
   walked: number;
   /** 0 standing, 1 sitting. */
   sit: number;
-  /** At work at a station, reading the alarm on the handheld HMI. */
-  working: boolean;
+  act: Act;
   goal: Goal;
   path: Spot[];
   /** Seconds before they set off (time to notice a call, or to get up one after another). */
   wait: number;
   /** Seconds spent at the station since its call was cleared. */
   idle: number;
+  /** Seconds left of what they are at now (sitting, at the bench, looking at a machine). */
+  until: number;
+  /** Sitting at the computer, rather than facing the line. */
+  computer: boolean;
+  /** Machines still to look at on this round, and which way round the line it goes. */
+  stops: AtDoor[];
+  dir: 1 | -1;
   /** Seconds they have been waiting for someone in the way. */
   held: number;
   /** Own walking pace (m/s). */
@@ -70,43 +120,48 @@ export interface PeopleState {
   /** The shift whose crew is, or is taking over, on the line. */
   shift: Shift;
   list: Person[];
-  /** Crew still to come in through the airlock. */
-  expected: number[];
+  /** Waiting outside to come in through the airlock: the next crew, or someone back from an errand. */
+  entering: { id: number; duty: 'arriving' | 'on' }[];
+  /** On an errand out of the hall, and for how much longer (s). */
+  out: { id: number; back: number }[];
   /** Seconds left of the talk between the shifts; null when no handover is going on. */
   handover: number | null;
   /** Airlock door: 0 shut, 1 open. */
   door: number;
   /** Calls that are up, oldest first, and for how long (s). */
   queue: { id: string; waited: number }[];
-  /** Seconds until someone sets off round the line. */
-  nextRound: number;
   rng: RngState;
 }
 
 const ACCEL = 2.2;
-/** Turning speed (rad/s). */
+/** Turning speed (rad/s), and swivelling on a chair. */
 const TURN = 3.6;
+const SWIVEL = 2.2;
 const DOOR_TIME = 1.1;
+/** Sliding a guard door open or shut (s). */
+export const GUARD_TIME = 1.4;
 const SIT_TIME = 1.5;
 const HANDOVER_TIME = 14;
-/** How long someone stays at a station after its call has been cleared (s). */
+/** How long someone stays at a station after its call has been cleared and the door is shut (s). */
 const STAY = 3;
-/** Between rounds of the line (s). */
-const ROUND: [number, number] = [50, 110];
+/** How long they look at a machine on a round, work at the test bench, and are out on an errand (s). */
+const LOOK: Range = [5, 15];
+const BENCH_TIME: Range = [60, 240];
+const ERRAND: Range = [120, 420];
+/** Time someone sitting and facing the line takes to notice a call (s). */
+const NOTICE: Range = [0.6, 2];
 /** Longest wait for someone in the way (s). */
 const MAX_HELD = 4;
 /** A call that has waited this long (s) goes before nearer ones. */
 const PATIENCE = 45;
-/** Calls this close together are left to one operator, who takes them one after the other. */
-const SAME_PLACE = 0.9;
-
-/** Cell at which each feeder and sub-line alarm is attended. */
-const FEEDER_CELL: Record<string, string> = { bodies: 'UN01', springs: 'UN01', bases: 'EM13', housings: 'UN02' };
-const ALARM_CELL: Record<AlarmId, string> = { dialJam: 'UN02', labelRoll: 'UN02', orienter: 'EM13', destacker: 'EM61' };
 
 const wrapAngle = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 const away = (p: Spot, q: Spot) => Math.hypot(p.x - q.x, p.y - q.y);
 const inAirlock = (p: Spot) => p.y > DOOR.wall;
+const mean = (r: Range) => (r[0] + r[1]) / 2;
+/** Where they are going, rather than on the way or about to leave. */
+const there = (p: Person) => p.path.length === 0 && p.v === 0 && p.wait <= 0;
+const goingOut = (g: Goal): g is Extract<Goal, { slot: number }> => g.type === 'exit' || g.type === 'errand';
 
 /** The ids of a shift's crew. */
 export function crew(shift: Shift): number[] {
@@ -117,48 +172,42 @@ export function crew(shift: Shift): number[] {
 /** Where the feet are before sitting down on (or after getting up from) a chair. */
 const chairFront = (i: number): Spot => ({ x: CHAIRS[i].x + SIT.back, y: CHAIRS[i].y });
 
+/** The chair someone sits on, or is getting up from. */
+function chairOf(p: Person): number {
+  const body = { x: p.x - SIT.back * Math.cos(p.heading), y: p.y - SIT.back * Math.sin(p.heading) };
+  return CHAIRS.reduce((best, c, i) => (away(c, body) < away(CHAIRS[best], body) ? i : best), 0);
+}
+
+/** Where someone sets off from. */
+const origin = (p: Person): Spot => (p.sit > 0 ? chairFront(chairOf(p)) : p);
+
 function person(rng: RngState, id: number, shift: Shift, at: Spot, goal: Goal, duty: Person['duty']): Person {
-  return { id, shift, duty, x: at.x, y: at.y, heading: 0, v: 0, walked: 0, sit: 0, working: false, goal, path: [], wait: 0, idle: 0, held: 0, pace: uniform(rng, 1.05, 1.3) };
+  return {
+    id, shift, duty, x: at.x, y: at.y, heading: 0, v: 0, walked: 0, sit: 0, act: 'none', goal, path: [],
+    wait: 0, idle: 0, until: 0, computer: false, stops: [], dir: 1, held: 0, pace: uniform(rng, 1.05, 1.3),
+  };
 }
 
 /** The shift's crew, sitting on the chairs. */
 export function createPeople(seed: number, shift: Shift): PeopleState {
   const rng = { seed: (seed ^ 0x9e0913) | 0 };
-  const list = crew(shift).map((id, i) => ({ ...person(rng, id, shift, chairFront(i), { type: 'seat' as const, chair: i }, 'on'), sit: 1 }));
-  return { shift, list, expected: [], handover: null, door: 0, queue: [], nextRound: uniform(rng, 10, 40), rng };
-}
-
-/** Where an operator stands at a machine: outside its guard, at `x` along the line. */
-function outside(x: number, above: boolean): Spot {
-  const cell = cells.find((c) => c.z < 0 === above && Math.abs(x - c.x) <= c.w / 2);
-  const out = cell ? Math.abs(cell.z) + cell.d / 2 + 0.6 : 1.9;
-  return { x, y: above ? out : -out };
-}
-
-export interface Call {
-  /** The robot, feeder or sub-line alarm that has stopped. */
-  id: string;
-  /** Where an operator stands to clear it. */
-  x: number;
-  y: number;
+  const list = crew(shift).map((id, i) => ({
+    ...person(rng, id, shift, chairFront(i), { type: 'seat' as const, chair: i }, 'on'),
+    sit: 1,
+    until: uniform(rng, 0.1, 1) * mean(STYLE[shift].seated),
+    computer: random(rng) < STYLE[shift].computer,
+  }));
+  return { shift, list, entering: [], out: [], handover: null, door: 0, queue: [], rng };
 }
 
 /** The calls for an operator that are up now. */
 export function calls(p: PlantState, cfg: LineConfig): Call[] {
+  const z = zones(cfg);
   const out: Call[] = [];
-  const atCell = (id: string, cellId: string) => {
-    const c = cells.find((k) => k.id === cellId)!;
-    out.push({ id, ...outside(c.x, c.z < 0) });
-  };
-  p.stations.forEach((st, i) => {
-    st.robots.forEach((r, k) => {
-      if (r.fault <= 0) return;
-      const at = pose(cfg.track, cfg.stations[i].s);
-      out.push({ id: cfg.stations[i].robots![k].id, ...outside(at.x, at.y > 0) });
-    });
-  });
-  for (const f of p.feeders) if (f.jam > 0) atCell(f.id, FEEDER_CELL[f.id]);
-  for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) atCell(id, ALARM_CELL[id]);
+  const add = (id: string, at: { door: number; leaf: Leaf }) => out.push({ id, ...at, ...standAt(at.door, at.leaf) });
+  p.stations.forEach((st, i) => st.robots.forEach((r, k) => r.fault > 0 && add(cfg.stations[i].robots![k].id, z.stations[i])));
+  for (const f of p.feeders) if (f.jam > 0) add(f.id, z.feeders[f.id]);
+  for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) add(id, z.alarms[id]);
   return out;
 }
 
@@ -168,39 +217,190 @@ function freeSpot(s: PeopleState): number {
 }
 
 /**
- * A place in the airlock for someone going home, or null while it is full. The back ones first, and
+ * A place in the airlock for someone going out, or null while it is full. The back ones first, and
  * only if nobody stands in front of them.
  */
 function freeSlot(s: PeopleState): number | null {
-  const taken = (k: number) => s.list.some((p) => (p.goal.type === 'exit' && p.goal.slot === k) || away(p, AIRLOCK[k]) < 0.4);
+  const taken = (k: number) => s.list.some((p) => (goingOut(p.goal) && p.goal.slot === k) || away(p, AIRLOCK[k]) < 0.4);
   const i = AIRLOCK.findIndex((_, k) => !taken(k) && (k >= 2 || !taken(k + 2)));
   return i < 0 ? null : i;
 }
 
 function freeChair(s: PeopleState): number | null {
-  const i = CHAIRS.findIndex((_, k) => !s.list.some((p) => (p.goal.type === 'seat' && p.goal.chair === k) || away(p, chairFront(k)) < 0.5));
+  const i = CHAIRS.findIndex((_, k) => !s.list.some((p) => (p.goal.type === 'seat' && p.goal.chair === k) || (p.sit > 0 && chairOf(p) === k) || away(p, chairFront(k)) < 0.5));
+  return i < 0 ? null : i;
+}
+
+function freeBench(s: PeopleState): number | null {
+  const i = BENCH_PLACES.findIndex((b, k) => !s.list.some((p) => (p.goal.type === 'bench' && p.goal.place === k) || away(p, b) < 0.5));
   return i < 0 ? null : i;
 }
 
 function goalSpot(g: Goal): Spot {
-  return g.type === 'seat' ? chairFront(g.chair) : g.type === 'handover' ? HANDOVER[g.spot] : g.type === 'exit' ? AIRLOCK[g.slot] : g;
+  switch (g.type) {
+    case 'seat':
+      return chairFront(g.chair);
+    case 'handover':
+      return HANDOVER[g.spot];
+    case 'bench':
+      return BENCH_PLACES[g.place];
+    case 'exit':
+    case 'errand':
+      return AIRLOCK[g.slot];
+    default:
+      return { x: g.x, y: g.y };
+  }
 }
 
-/** Which way they face once there: the line, or whoever they're talking to. */
+/** Which way they face once there: the line, the bench, the machine or whoever they're talking to. */
 function goalHeading(g: Goal): number {
-  return g.type === 'seat' ? 0 : g.type === 'handover' ? Math.PI : g.type === 'call' ? (g.y > 0 ? -Math.PI / 2 : Math.PI / 2) : Math.PI / 2;
+  switch (g.type) {
+    case 'seat':
+      return 0;
+    case 'handover':
+    case 'bench':
+      return Math.PI;
+    case 'exit':
+    case 'errand':
+      return Math.PI / 2;
+    default:
+      return g.y > 0 ? -Math.PI / 2 : Math.PI / 2;
+  }
 }
 
-function send(p: Person, goal: Goal, wait = 0, lap?: 1 | -1): void {
+function send(p: Person, goal: Goal, wait = 0, dir?: 1 | -1, lap = false): void {
+  p.path = route(origin(p), goalSpot(goal), dir, lap);
   p.goal = goal;
   p.wait = wait;
   p.idle = 0;
-  p.path = route(p, goalSpot(goal), lap);
+  p.stops = [];
+}
+
+/** Back to a chair, or to stand by if they are all taken (which they are only during a handover). */
+function rest(s: PeopleState, p: Person, wait = 0, dir?: 1 | -1): void {
+  const chair = freeChair(s);
+  send(p, chair === null ? { type: 'handover', spot: freeSpot(s) } : { type: 'seat', chair }, wait, dir);
+  p.until = uniform(s.rng, ...STYLE[p.shift].seated);
+  p.computer = random(s.rng) < STYLE[p.shift].computer;
+}
+
+/** What they get up for when nothing calls, as their shift does. */
+function getUp(s: PeopleState, p: Person): void {
+  const style = STYLE[p.shift];
+  const pick = random(s.rng) * (style.round + style.bench + style.errand);
+  if (pick < style.errand) {
+    // One at a time, and never the last one in the hall.
+    const slot = freeSlot(s);
+    const others = s.list.filter((q) => q !== p && q.duty === 'on' && q.goal.type !== 'errand').length;
+    if (slot !== null && others > 0 && !s.out.length && !s.entering.length && !s.list.some((q) => goingOut(q.goal))) return send(p, { type: 'errand', slot });
+  } else if (pick < style.errand + style.bench) {
+    const place = freeBench(s);
+    if (place !== null) {
+      send(p, { type: 'bench', place });
+      p.until = uniform(s.rng, ...BENCH_TIME);
+      return;
+    }
+  }
+  if (style.round <= 0) return rest(s, p);
+  // A round of the line, with a look at a few machines in the order they come by.
+  const dir = random(s.rng) < 0.5 ? 1 : -1;
+  const n = Math.floor(uniform(s.rng, style.stops[0], style.stops[1] + 1));
+  const doors = GUARD_DOORS.map((_, i) => i);
+  for (let i = doors.length - 1; i >= 0; i--) if (s.list.some((q) => q.goal.type === 'look' && q.goal.door === i)) doors.splice(i, 1);
+  while (doors.length > n) doors.splice(Math.floor(random(s.rng) * doors.length), 1);
+  // Doors are numbered clockwise from the corner by the chairs, as `dir` 1 goes.
+  if (dir < 0) doors.reverse();
+  const stops = doors.map((door): AtDoor => {
+    const leaf: Leaf = random(s.rng) < 0.5 ? -1 : 1;
+    return { door, leaf, ...standAt(door, leaf) };
+  });
+  const [first, ...more] = stops;
+  if (!first) {
+    const chair = chairOf(p);
+    send(p, { type: 'seat', chair }, 0, dir, true);
+    p.until = uniform(s.rng, ...style.seated);
+    p.computer = random(s.rng) < style.computer;
+    return;
+  }
+  send(p, { type: 'look', ...first }, 0, dir);
+  p.dir = dir;
+  p.stops = more;
+  p.until = uniform(s.rng, ...LOOK);
+}
+
+/** Someone with nothing to fix goes on with what they are at. */
+function carryOn(s: PeopleState, p: Person, quiet: boolean, dt: number): void {
+  const g = p.goal;
+  /** Someone else is at (or on the way to) that door. */
+  const taken = (door: number) => s.list.some((q) => q !== p && (q.goal.type === 'look' || q.goal.type === 'call') && q.goal.door === door);
+  // Out of the way of whoever has come to fix something there, and past machines someone is at.
+  if (g.type === 'look' && s.list.some((q) => q !== p && q.goal.type === 'call' && q.goal.door === g.door)) p.until = 0;
+  while (p.stops.length && taken(p.stops[0].door)) p.stops.shift();
+  if (!there(p) || !(g.type === 'look' || g.type === 'bench' || (g.type === 'seat' && p.sit === 1))) return;
+  p.until -= dt;
+  if (p.until > 0) return;
+  if (g.type === 'seat') {
+    if (quiet && s.handover === null) getUp(s, p);
+  } else if (g.type === 'look' && p.stops.length) {
+    const [next, ...more] = p.stops;
+    send(p, { type: 'look', ...next }, 0, p.dir);
+    p.stops = more;
+    p.until = uniform(s.rng, ...LOOK);
+  } else rest(s, p, 0, g.type === 'look' ? p.dir : undefined);
+}
+
+/**
+ * Calls in the crew of `shift`. Anyone of it who is still here just stays; someone already on the
+ * way out through the airlock goes out and comes back in with the rest. Whoever of the old shift is
+ * out on an errand goes home from there.
+ */
+function changeShift(s: PeopleState, shift: Shift): void {
+  s.shift = shift;
+  s.entering = [];
+  s.out = [];
+  for (const id of crew(shift)) {
+    const p = s.list.find((q) => q.id === id);
+    if (!p || (goingOut(p.goal) && inAirlock(p))) s.entering.push({ id, duty: 'arriving' });
+    else if (p.duty === 'leaving') {
+      p.duty = 'arriving';
+      if (goingOut(p.goal)) send(p, { type: 'handover', spot: freeSpot(s) });
+    }
+  }
+  s.handover = HANDOVER_TIME;
+}
+
+function stepShift(s: PeopleState, shift: Shift, dt: number): void {
+  if (shift !== s.shift) changeShift(s, shift);
+  for (const o of s.out) {
+    o.back -= dt;
+    if (o.back <= 0) s.entering.push({ id: o.id, duty: 'on' });
+  }
+  s.out = s.out.filter((o) => o.back > 0);
+  // Those waiting outside have changed and come in together, once nobody is in the airlock.
+  if (s.entering.length && s.door === 0 && !s.list.some((p) => inAirlock(p) || goingOut(p.goal))) {
+    s.entering.forEach(({ id, duty }, i) => {
+      // Those nearest the door go first.
+      const goal: Goal = { type: 'handover', spot: freeSpot(s) };
+      const p = person(s.rng, id, s.shift, AIRLOCK[AIRLOCK.length - 1 - i], goal, duty);
+      p.heading = -Math.PI / 2;
+      if (duty === 'on') rest(s, p, 0.4 + i * 1.3);
+      else send(p, goal, 0.4 + i * 1.3);
+      s.list.push(p);
+    });
+    s.entering = [];
+  }
+  if (s.handover === null) return;
+  // The shifts talk once everyone has arrived; then the old one goes home.
+  if (s.entering.some((e) => e.duty === 'arriving') || s.list.some((p) => p.duty === 'arriving' && (p.path.length > 0 || p.v > 0))) return;
+  s.handover -= dt;
+  if (s.handover > 0) return;
+  s.handover = null;
+  for (const p of s.list) p.duty = p.shift === s.shift ? 'on' : 'leaving';
 }
 
 /** Whoever gets to the airlock first goes furthest in, so nobody has to pass someone standing there. */
 function fillAirlock(s: PeopleState): void {
-  const out = s.list.flatMap((p) => (p.goal.type === 'exit' && !inAirlock(p) ? [{ p, goal: p.goal, left: pathLength(p, p.path) + p.wait }] : []));
+  const out = s.list.flatMap((p) => (goingOut(p.goal) && !inAirlock(p) ? [{ p, goal: p.goal, left: pathLength(p, p.path) + p.wait }] : []));
   if (out.length < 2) return;
   const slots = out.map((o) => o.goal.slot).sort((a, b) => a - b);
   out.sort((a, b) => a.left - b.left);
@@ -211,64 +411,23 @@ function fillAirlock(s: PeopleState): void {
   });
 }
 
-/** Back to a chair, or to stand by if they are all taken (which they are only during a handover). */
-function rest(s: PeopleState, p: Person): void {
-  const chair = freeChair(s);
-  send(p, chair === null ? { type: 'handover', spot: freeSpot(s) } : { type: 'seat', chair });
+/** Seconds until someone free would be at a call. */
+function arrival(p: Person, c: Call): number {
+  const up = p.sit > 0 ? (p.computer ? mean(STYLE[p.shift].react) + Math.PI / SWIVEL : mean(NOTICE)) + SIT_TIME : p.goal.type === 'bench' ? mean(STYLE[p.shift].react) : 0;
+  const from = origin(p);
+  return up + pathLength(from, route(from, c)) / p.pace;
 }
 
-/**
- * Calls in the crew of `shift`. Anyone of it who is still here just stays; someone already on the
- * way out through the airlock goes out and comes back in with the rest.
- */
-function changeShift(s: PeopleState, shift: Shift): void {
-  s.shift = shift;
-  s.expected = [];
-  for (const id of crew(shift)) {
-    const p = s.list.find((q) => q.id === id);
-    if (!p || (p.goal.type === 'exit' && inAirlock(p))) s.expected.push(id);
-    else if (p.duty === 'leaving') {
-      p.duty = 'arriving';
-      if (p.goal.type === 'exit') send(p, { type: 'handover', spot: freeSpot(s) });
-    }
-  }
-  s.handover = HANDOVER_TIME;
-}
-
-function stepShift(s: PeopleState, shift: Shift, dt: number): void {
-  if (shift !== s.shift) changeShift(s, shift);
-  // The new crew has changed and comes in together, once nobody is in the airlock.
-  if (s.expected.length && s.door === 0 && !s.list.some((p) => inAirlock(p) || p.goal.type === 'exit')) {
-    s.expected.forEach((id, i) => {
-      // Those nearest the door go first.
-      const goal: Goal = { type: 'handover', spot: freeSpot(s) };
-      const p = person(s.rng, id, s.shift, AIRLOCK[AIRLOCK.length - 1 - i], goal, 'arriving');
-      p.heading = -Math.PI / 2;
-      send(p, goal, 0.4 + i * 1.3);
-      s.list.push(p);
-    });
-    s.expected = [];
-  }
-  if (s.handover === null) return;
-  // The shifts talk once everyone has arrived; then the old one goes home.
-  if (s.expected.length || s.list.some((p) => p.duty === 'arriving' && (p.path.length > 0 || p.v > 0))) return;
-  s.handover -= dt;
-  if (s.handover > 0) return;
-  s.handover = null;
-  for (const p of s.list) p.duty = p.shift === s.shift ? 'on' : 'leaving';
-  s.nextRound = uniform(s.rng, ...ROUND);
-}
-
-/** Sends people to calls, home, round the line or back to their chairs. */
-function assign(s: PeopleState, up: Call[], dt: number): void {
+/** Sends people to calls, home, or back to their chairs. */
+function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void {
   const isUp = (id: string) => up.some((c) => c.id === id);
   const taken = (id: string) => s.list.some((p) => p.goal.type === 'call' && p.goal.id === id);
   s.queue = s.queue.filter((q) => isUp(q.id));
   for (const q of s.queue) q.waited += dt;
   for (const c of up) if (!s.queue.some((q) => q.id === c.id)) s.queue.push({ id: c.id, waited: 0 });
-  const waiting = () => s.queue.filter((q) => !taken(q.id)).map((q) => ({ ...up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE }));
-  /** Someone (else) is at that machine: they take it next, or are about to leave. */
-  const claimed = (c: Call, by?: Person) => s.list.some((p) => p !== by && p.goal.type === 'call' && away(p.goal, c) < SAME_PLACE);
+  const waiting = () => s.queue.filter((q) => !taken(q.id)).map((q) => ({ call: up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE }));
+  /** Someone (else) is at that door: they take it next, or are about to leave. */
+  const claimed = (c: Call, by?: Person) => s.list.some((p) => p !== by && p.goal.type === 'call' && p.goal.door === c.door);
 
   let gone = 0;
   for (const p of s.list) {
@@ -277,24 +436,29 @@ function assign(s: PeopleState, up: Call[], dt: number): void {
       continue;
     }
     if (p.goal.type === 'call') {
-      // Cleared. Next whatever has waited long, else the next thing at the same machine (a side step
-      // away); otherwise a last look.
-      p.working = false;
+      // Cleared. Next whatever has waited long, else the next thing behind the same door (if it is
+      // behind the half that is open, it stays open); otherwise they shut the door and have a last look.
+      // (Should the same thing stop again, that is a new call.)
       const { goal } = p;
-      const left = p.duty === 'leaving' ? [] : waiting();
-      const mine = left.filter((c) => !claimed(c, p));
-      const next = mine.find((c) => c.late) ?? mine.find((c) => away(c, goal) < SAME_PLACE);
+      goal.id = '';
+      const mine = p.duty === 'leaving' ? [] : waiting().filter((w) => !claimed(w.call, p));
+      const next = (mine.find((w) => w.late) ?? mine.find((w) => w.call.door === goal.door))?.call;
+      if (next && next.door === goal.door && next.leaf === goal.leaf) {
+        p.goal = { type: 'call', ...next };
+        continue;
+      }
+      if (plant.guards[goal.door].k > 0) continue;
       if (next) {
-        const to: Goal = { type: 'call', id: next.id, x: next.x, y: next.y };
-        const near = away(next, goal) < SAME_PLACE;
-        send(p, to);
-        if (near) p.path = away(p, next) > 0.01 ? [{ x: next.x, y: next.y }] : [];
+        send(p, { type: 'call', ...next });
+        // The other half of the same door is a side step away.
+        if (next.door === goal.door) p.path = [{ x: next.x, y: next.y }];
         continue;
       }
       p.idle += dt;
       if (p.idle < STAY) continue;
       if (p.duty !== 'leaving') rest(s, p);
     }
+    if (p.duty === 'leaving' && p.goal.type === 'errand') p.goal = { type: 'exit', slot: p.goal.slot };
     if (p.duty === 'leaving' && p.goal.type !== 'exit') {
       const slot = freeSlot(s);
       if (slot !== null) send(p, { type: 'exit', slot }, gone++ * 1.2);
@@ -303,24 +467,17 @@ function assign(s: PeopleState, up: Call[], dt: number): void {
     }
     // From the handover to a chair, once those going home are out of the way.
     if (p.duty === 'on' && p.goal.type === 'handover' && !s.list.some((q) => q.goal.type === 'exit' && q.y < 5.7) && freeChair(s) !== null) rest(s, p);
+    if (p.duty === 'on') carryOn(s, p, up.length === 0, dt);
   }
   fillAirlock(s);
-  for (const c of waiting()) {
-    if (claimed(c)) continue;
-    const free = s.list.filter((p) => p.duty === 'on' && !(p.goal.type === 'call' && isUp(p.goal.id)));
+  for (const { call } of waiting()) {
+    if (claimed(call)) continue;
+    const free = s.list.filter((p) => p.duty === 'on' && !(p.goal.type === 'call' && (isUp(p.goal.id) || plant.guards[p.goal.door].k > 0)) && !(goingOut(p.goal) && inAirlock(p)));
     if (!free.length) break;
-    const far = (p: Person) => pathLength(p, route(p, c));
-    const p = free.reduce((a, b) => (far(b) < far(a) ? b : a));
-    // Someone sitting takes a moment to notice.
-    send(p, { type: 'call', id: c.id, x: c.x, y: c.y }, p.sit > 0 ? uniform(s.rng, 0.6, 2) : 0);
+    const p = free.map((q) => ({ q, t: arrival(q, call) })).reduce((a, b) => (b.t < a.t ? b : a)).q;
+    const busy = p.sit > 0 ? p.computer : p.goal.type === 'bench' && there(p);
+    send(p, { type: 'call', ...call }, busy ? uniform(s.rng, ...STYLE[p.shift].react) : p.sit > 0 ? uniform(s.rng, ...NOTICE) : 0);
   }
-  // A round of the line when nothing is wrong.
-  if (s.handover !== null || (s.nextRound -= dt) > 0) return;
-  const seated = s.list.filter((p) => p.duty === 'on' && p.goal.type === 'seat' && p.sit === 1);
-  if (!seated.length || up.length) return;
-  const p = seated[Math.floor(random(s.rng) * seated.length)];
-  send(p, p.goal, 0, random(s.rng) < 0.5 ? 1 : -1);
-  s.nextRound = uniform(s.rng, ...ROUND);
 }
 
 /** Whether `q` is just in front of `p`, who is going in direction `dir`. */
@@ -338,13 +495,29 @@ function blocked(s: PeopleState, p: Person, dir: number): boolean {
   return s.list.some((q) => q !== p && q.path.length > 0 && q.wait <= 0 && q.sit === 0 && inWay(p, dir, q) && (q.id < p.id || !inWay(q, q.heading, p)));
 }
 
-function turn(p: Person, to: number, dt: number): number {
+/** Turns toward a heading and returns how far there is left to go. */
+function turn(p: Person, to: number, rate: number, dt: number): number {
   const off = wrapAngle(to - p.heading);
-  const step = Math.sign(off) * Math.min(Math.abs(off), TURN * dt);
+  const step = Math.sign(off) * Math.min(Math.abs(off), rate * dt);
   p.heading = wrapAngle(p.heading + step);
-  // Turning on the spot takes small steps.
-  if (p.v < 0.2) p.walked += Math.abs(step) * 0.22;
   return Math.abs(off - step);
+}
+
+/** Swivels the chair (the feet go round with it). Returns how far there is left to go. */
+function swivel(p: Person, to: number, dt: number): number {
+  const c = CHAIRS[chairOf(p)];
+  const left = turn(p, to, SWIVEL, dt);
+  p.x = c.x + SIT.back * Math.cos(p.heading);
+  p.y = c.y + SIT.back * Math.sin(p.heading);
+  return left;
+}
+
+/** Turning on the spot takes small steps. */
+function turnStanding(p: Person, to: number, dt: number): number {
+  const before = p.heading;
+  const left = turn(p, to, TURN, dt);
+  if (p.v < 0.2) p.walked += Math.abs(wrapAngle(p.heading - before)) * 0.22;
+  return left;
 }
 
 function move(s: PeopleState, p: Person, dt: number): void {
@@ -353,20 +526,23 @@ function move(s: PeopleState, p: Person, dt: number): void {
     return;
   }
   if (p.path.length === 0) {
-    const off = turn(p, goalHeading(p.goal), dt);
-    if (off > 0.02) return;
-    if (p.goal.type === 'seat') p.sit = Math.min(1, p.sit + dt / SIT_TIME);
-    p.working = p.goal.type === 'call' && p.idle === 0;
+    if (p.sit === 1) {
+      // To the computer and back; facing the others during a handover.
+      swivel(p, p.computer && p.duty === 'on' && s.handover === null ? Math.PI : 0, dt);
+      return;
+    }
+    const off = turnStanding(p, goalHeading(p.goal), dt);
+    if (off <= 0.02 && p.goal.type === 'seat') p.sit = Math.min(1, p.sit + dt / SIT_TIME);
     return;
   }
-  p.working = false;
   if (p.sit > 0) {
-    p.sit = Math.max(0, p.sit - dt / SIT_TIME);
+    if (p.sit === 1 && p.heading !== 0) swivel(p, 0, dt);
+    else p.sit = Math.max(0, p.sit - dt / SIT_TIME);
     return;
   }
   const next = p.path[0];
   const dir = Math.atan2(next.y - p.y, next.x - p.x);
-  const off = turn(p, dir, dt);
+  const off = turnStanding(p, dir, dt);
   const left = pathLength(p, p.path);
   // Slow down to stop at the end, turn before walking, and wait for the door and for others.
   let target = Math.min(p.pace, Math.sqrt(2 * ACCEL * left) + 0.05);
@@ -398,19 +574,53 @@ function move(s: PeopleState, p: Person, dt: number): void {
   if (p.path.length === 0) p.v = 0;
 }
 
+/** The airlock door, and who has gone out through it. */
 function stepDoor(s: PeopleState, dt: number): void {
   // Opens for anyone coming up to it or on the way through, and shuts once they are clear of it.
-  const wanted = s.list.some((p) => p.path.length > 0 && p.wait <= 0.4 && Math.abs(p.x - DOOR.x) < 1.2 && Math.abs(p.y - DOOR.wall) < 1.9 && (inAirlock(p) || p.y > DOOR.wall - 0.7 || p.goal.type === 'exit'));
+  const wanted = s.list.some(
+    (p) => p.path.length > 0 && p.wait <= 0.4 && Math.abs(p.x - DOOR.x) < 1.2 && Math.abs(p.y - DOOR.wall) < 1.9 && (inAirlock(p) || p.y > DOOR.wall - 0.7 || goingOut(p.goal)),
+  );
   s.door = Math.min(1, Math.max(0, s.door + (wanted ? dt : -dt) / DOOR_TIME));
   if (s.door > 0) return;
-  // Behind the shut door, people going home are gone.
-  s.list = s.list.filter((p) => !(p.goal.type === 'exit' && p.path.length === 0 && inAirlock(p)));
+  // Behind the shut door, people going out are gone: home, or on an errand.
+  const gone = s.list.filter((p) => goingOut(p.goal) && p.path.length === 0 && inAirlock(p));
+  if (!gone.length) return;
+  s.list = s.list.filter((p) => !gone.includes(p));
+  for (const p of gone) if (p.goal.type === 'errand' && p.shift === s.shift && !s.entering.some((e) => e.id === p.id)) s.out.push({ id: p.id, back: uniform(s.rng, ...ERRAND) });
+}
+
+/**
+ * The guard doors: the operator at a call slides its half open, works while it is open, and shuts it
+ * again when done. `PlantState.attended` is what they have their hands on.
+ */
+function stepGuards(s: PeopleState, plant: PlantState, up: Call[], dt: number): void {
+  plant.attended = [];
+  plant.guards.forEach((g, door) => {
+    const p = s.list.find((q) => q.goal.type === 'call' && q.goal.door === door && there(q));
+    const goal = p?.goal.type === 'call' ? p.goal : null;
+    const open = !!p && !!goal && up.some((c) => c.id === goal.id) && Math.abs(wrapAngle(p.heading - goalHeading(goal))) < 0.03 && (g.k === 0 || g.leaf === goal.leaf);
+    if (open && g.k === 0) g.leaf = goal.leaf;
+    g.k = Math.min(1, Math.max(0, g.k + (open ? dt : -dt) / GUARD_TIME));
+    if (open && g.k === 1) plant.attended.push(goal.id);
+    if (p) p.act = g.k === 1 && open ? 'work' : g.k > 0 ? 'door' : 'read';
+  });
+}
+
+function stepActs(s: PeopleState): void {
+  for (const p of s.list) {
+    const g = p.goal;
+    if (p.path.length > 0 && p.sit === 0) p.act = 'none';
+    else if (p.sit > 0) p.act = p.sit === 1 && Math.abs(wrapAngle(p.heading - Math.PI)) < 0.2 ? 'type' : 'read';
+    else if (g.type !== 'call') p.act = !there(p) ? 'none' : g.type === 'bench' ? 'work' : g.type === 'look' ? 'read' : 'none';
+  }
 }
 
 export function stepPeople(s: PeopleState, p: PlantState, cfg: LineConfig, shift: Shift, dt: number): void {
+  const up = calls(p, cfg);
   stepShift(s, shift, dt);
-  assign(s, calls(p, cfg), dt);
+  assign(s, p, up, dt);
   for (const q of s.list) move(s, q, dt);
   stepDoor(s, dt);
-  p.attended = s.list.flatMap((q) => (q.working && q.goal.type === 'call' ? [q.goal.id] : []));
+  stepGuards(s, p, up, dt);
+  stepActs(s);
 }

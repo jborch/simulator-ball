@@ -261,11 +261,11 @@ export class StationView {
     this.tag.dataset.status = f.status;
   }
 
-  /** Stack light: green working, yellow waiting, blue+yellow starved/blocked, red fault/stopped. */
+  /** Stack light: green working, yellow waiting, blue+yellow starved/blocked, red fault/stopped (steady while a guard door is open). */
   private setLights(status: StationFrame['status'], machineRunning: boolean, t: number): void {
     const blink = (hz: number) => Math.floor(t * hz) % 2 === 0;
     const lit: Partial<Record<LightColor, boolean>> = {
-      red: status === 'fault' ? blink(3) : !machineRunning && status === 'stopped',
+      red: status === 'fault' ? blink(3) : status === 'doorOpen' || (!machineRunning && status === 'stopped'),
       green: status === 'working' || ((status === 'reading' || status === 'passing') && blink(4)),
       yellow: status === 'waiting' || ((status === 'starved' || status === 'blocked') && blink(2)),
       blue: status === 'starved' || status === 'blocked',

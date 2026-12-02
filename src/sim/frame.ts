@@ -92,7 +92,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       v: r3(p.v),
       walked: r3(p.walked),
       sit: r3(p.sit),
-      reading: p.working || p.sit > 0.5,
+      act: p.act,
     })),
     door: r3(s.people.door),
     incidents: plant.incidents.list.map(({ t: _t, left: _left, ...rest }) => ({
@@ -123,6 +123,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     dial: dialFrame(cfg, plant.dial),
     alarms: { ...plant.alarms },
     attended: [...plant.attended],
+    guards: plant.guards.map((g) => r3(g.k * g.leaf)),
     distribution: { items: plant.distribution.items.map((it) => mm(it.x)), cups: plant.distribution.cups.map((c) => (c.full ? 1 : c.filling > 0 ? 2 : 0)) },
     cartridges: cartridgeFrame(cfg, plant.cartridges),
     tray: {

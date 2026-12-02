@@ -116,6 +116,8 @@ export class Mapper {
         const text = e.carrier ? `${e.message} (mover ${e.carrier})` : e.message;
         return [this.data(e.process, e.logged, { [STATION_EVENTS[e.code].Name]: text })];
       }
+      case 'door':
+        return [this.data(e.device, e.logged, e.initial ? {} : { [e.open ? EVENT.doorOpened : EVENT.doorClosed]: e.message }, { [PROPERTY.doorOpen]: e.open })];
       case 'series': {
         // One device data row per sample, like the original's snap curve; the first carries the start event.
         const names = Object.keys(e.values);

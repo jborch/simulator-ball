@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
 import type { Frame } from '../sim/protocol';
 import { pose, trackLength } from '../sim/track';
-import { BELT_Y, BELT_W, M, RIB, mat, side, v3 } from './build';
+import { BELT_Y, BELT_W, M, RIB, lerp, mat, side, v3 } from './build';
 
 /** Radius of the belt's guide rails, which also sit this high (centre) above the belt. */
 const RAIL_R = 0.005;
@@ -15,6 +15,7 @@ import { MoverView } from './movers';
 import { StationView } from './station';
 import { CartridgeCellView, HousingDialView, SpringBaseLineView } from './sublines';
 import { buildBases } from './bases';
+import { EnclosureView } from './enclosure';
 import { batch, block, finish, hardware, profile, round } from './hardware';
 import { beltTexture } from './textures';
 
@@ -25,6 +26,7 @@ export class LineView {
   private readonly springBases: SpringBaseLineView;
   private readonly dial: HousingDialView;
   private readonly cartridges: CartridgeCellView;
+  private readonly enclosure = new EnclosureView();
   private readonly beltTex: THREE.Texture;
   private beltTravel = 0;
   /** Splice of the belt strands, carried round with the belt. */
@@ -36,7 +38,7 @@ export class LineView {
     models: Models,
   ) {
     this.L = trackLength(cfg.track);
-    this.group.add(buildBases(cfg));
+    this.group.add(buildBases(cfg), this.enclosure.group);
     this.beltTex = beltTexture();
     this.buildBelt();
     this.stations = cfg.stations.map((d) => {
@@ -205,6 +207,7 @@ export class LineView {
     const f: Frame = sample.b;
     this.movers.forEach((mv, i) => mv.update(sample.a.movers[i], pose(this.cfg.track, fb.moverS(sample, i)), BELT_Y));
 
+    this.enclosure.update(f.guards.map((k, i) => lerp(sample.a.guards[i], k, sample.alpha)));
     this.beltTravel += f.beltSpeed * dt;
     this.beltTex.offset.y = -this.beltTravel / RIB;
     // The belt's splice travels round with it.

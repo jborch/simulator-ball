@@ -13,6 +13,7 @@ import { createTrayLine, stepTray, stepTrayLine } from './trays';
 import { type RngState, normal, random, uniform } from './rng';
 import { createRobot, stepRobot, toolClear } from './robot';
 import { createDial, stepDial } from './dial';
+import { GUARD_DOORS, zones } from './guards';
 import { createIncidents, isStuck, penSpace, stepIncidents } from './incidents';
 import { createDistribution, createOrienter, stepDistribution, stepOrienter } from './sublines';
 import { copyTag, emptyTag } from './tags';
@@ -93,6 +94,7 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     dial: createDial(cfg),
     alarms: createAlarms(),
     attended: [],
+    guards: GUARD_DOORS.map(() => ({ k: 0, leaf: 1 as const })),
     // Reject bins of the loop stations, and the chutes of the sub-line inspections.
     bins: Object.fromEntries([
       ...cfg.stations.filter((d) => d.bin).map((d) => [d.bin!, 0]),
@@ -132,18 +134,24 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
   stepIncidents(p, cfg, dt);
   stepRepairs(p, cfg, rng, dt);
   if (p.estop) return;
+  // Safety interlock: robots, the dial, the orienter and the tray line stand still behind an open
+  // guard door. (The belt, bowls and cameras are no danger to an operator and go on.)
+  const zone = zones(cfg);
+  const shut = (door: number) => p.guards[door].k === 0;
   p.stations.forEach((ps, i) => {
     stepReader(p, rng, ps, dt);
     if (ps.camera) stepCamera(p, cfg, rng, ps, dt);
     const def = cfg.stations[i];
+    if (!shut(zone.stations[i].door)) return;
     if (ps.laser) stepLaser(p, ps, dt);
     ps.robots.forEach((r, k) => stepRobot(p, cfg, rng, def, def.robots![k], r, dt));
   });
   p.feeders.forEach((f, i) => stepFeeder(p, f, cfg.feeders[i], cfg, rng, dt));
-  stepOrienter(p, cfg, rng, dt);
+  if (shut(zone.orienter)) stepOrienter(p, cfg, rng, dt);
   stepDistribution(p, cfg, dt);
-  stepDial(p, cfg, rng, dt);
-  stepCartridgeCell(p, cfg, rng, dt);
+  if (shut(zone.dial)) stepDial(p, cfg, rng, dt);
+  if (shut(zone.cartridges)) stepCartridgeCell(p, cfg, rng, dt);
+  if (!shut(zone.trays)) return;
   const clear = (id: string) => p.stations.find((s) => s.id === id)!.robots.every((r) => toolClear(cfg, r));
   stepTray(p, cfg, rng, clear(cfg.layout.tray.station), dt);
   stepTrayLine(p, cfg, rng, dt);

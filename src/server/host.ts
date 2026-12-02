@@ -5,6 +5,7 @@ import { CatchAiApi } from '../catchai/api';
 import { Reporter, type ReporterStatus } from '../catchai/reporter';
 import { catalogue } from '../catchai/catalogue';
 import type { CameraObject, Command, ToClient } from '../sim/protocol';
+import { doorStates } from '../sim/plc';
 import { Simulation } from '../sim/simulation';
 import { type Incident, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
 import type { SceneState, SimEvent } from '../sim/types';
@@ -219,6 +220,8 @@ export class LineHost {
       this.reporter = new Reporter(new CatchAiApi(cfg.url, cfg.apiKey), this.sim.cfg, batch && batch.state !== 'complete' ? batch : null, {
         timeOffsetMs: (cfg.timeOffsetHours ?? 0) * 3600_000,
       });
+      // So every door has a state from the start, not only once it is first opened.
+      this.reporter.push(doorStates(this.sim.state, this.sim.cfg));
       void this.reporter.tick();
     }
     this.log(`CATCH.AI reporting ${enabled ? `on (${cfg.url})` : 'off'}`);

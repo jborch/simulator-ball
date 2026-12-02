@@ -1,4 +1,5 @@
 import type { IncidentState } from './incidents';
+import type { Leaf } from './guards';
 import type { PeopleState } from './people';
 // Simulation state. Everything here is plain, JSON-serializable data so it can be
 // snapshotted and sent to other browsers (no classes, Maps, Sets or functions).
@@ -370,6 +371,8 @@ export interface PlantState {
    * (people.ts). A stop is only worked off while its id is here.
    */
   attended: string[];
+  /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open) and which half. */
+  guards: { k: number; leaf: Leaf }[];
   bins: Record<string, number>;
   feeders: Feeder[];
   cartridges: CartridgeCell;
@@ -385,7 +388,7 @@ export interface PlantState {
 }
 
 export type StationStep = 'idle' | 'read' | 'retryRead' | 'waitGroup' | 'waitRobot' | 'working' | 'write' | 'retryWrite' | 'leaving';
-export type StationStatus = 'waiting' | 'reading' | 'working' | 'passing' | 'stopped' | 'starved' | 'blocked' | 'fault';
+export type StationStatus = 'waiting' | 'reading' | 'working' | 'passing' | 'stopped' | 'starved' | 'blocked' | 'doorOpen' | 'fault';
 
 export interface PlcStation {
   id: string;
@@ -459,6 +462,8 @@ export interface PlcState {
   /** Sub-line alarms and EM00's drop count last seen, to emit events on change. */
   alarms: Record<string, boolean>;
   misses: number;
+  /** When each guard door was opened (sim time), null while it is shut. */
+  doors: (number | null)[];
 }
 
 export interface ItemProcessedEvent {
@@ -545,6 +550,18 @@ export interface StationEvent {
   logged: number;
 }
 
+/** A guard door was opened or shut. */
+export interface DoorEvent {
+  kind: 'door';
+  /** The door's device id, e.g. "L07-UN01-DOOR1". */
+  device: string;
+  open: boolean;
+  message: string;
+  /** Only says how the door is when reporting starts: nothing happened to it. */
+  initial?: boolean;
+  logged: number;
+}
+
 /** A time series of device data (EM40's snap curve), sent to CATCH.AI one row per sample. */
 export interface SeriesEvent {
   kind: 'series';
@@ -560,7 +577,7 @@ export interface SeriesEvent {
   startEvent: string;
 }
 
-export type SimEvent = ItemProcessedEvent | ItemsMergedEvent | MachineEvent | CommandEvent | StationEvent | BatchEvent | SeriesEvent;
+export type SimEvent = ItemProcessedEvent | ItemsMergedEvent | MachineEvent | CommandEvent | StationEvent | DoorEvent | BatchEvent | SeriesEvent;
 
 export interface MesState {
   /** Identifier marked on each pen still on the line, by SR id. */

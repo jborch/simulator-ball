@@ -12,6 +12,7 @@ import { FrameBuffer } from './view/interp';
 import { LineView } from './view/line';
 import { loadModels } from './view/models';
 import { Monitor } from './view/monitor';
+import { FurnitureView } from './view/furniture';
 import { PeopleView, doorAt } from './view/people';
 import { SceneView } from './view/scene';
 import { Stage } from './view/stage';
@@ -60,7 +61,8 @@ stage.scene.add(line.group);
 // Surroundings that vary per run (lighting, wear), the operators and the visible incidents.
 const scene = new SceneView(LINE, stage, line.movers);
 const people = new PeopleView();
-stage.scene.add(people.group);
+const furniture = new FurnitureView();
+stage.scene.add(people.group, furniture.group);
 const incidents = new IncidentsView(LINE, models, line.movers);
 stage.scene.add(incidents.group);
 // Camera realism (`fx=1`; the server sets it on the RTSP feeds unless CAMERA_REALISM=off). It
@@ -117,6 +119,7 @@ function loop() {
     simT = sample.t;
     scene.update(sample.b);
     people.update(sample, dt);
+    furniture.update(sample.b.people);
     stage.hall.door(doorAt(sample));
     incidents.update(sample.b.incidents);
     if (fx) {

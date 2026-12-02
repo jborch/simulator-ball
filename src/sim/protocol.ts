@@ -3,6 +3,7 @@
 import type { ReporterStatus } from '../catchai/reporter';
 import type { PartType } from './config';
 import type { IncidentKind } from './incidents';
+import type { Act } from './people';
 import type { AlarmId, Batch, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
 
 export type Command =
@@ -93,8 +94,7 @@ export interface PersonFrame {
   walked: number;
   /** 0 standing, 1 sitting. */
   sit: number;
-  /** Holding the HMI up to read it. */
-  reading: boolean;
+  act: Act;
 }
 
 export interface Frame {
@@ -123,6 +123,8 @@ export interface Frame {
   alarms: Record<AlarmId, number>;
   /** Robots, feeders and sub-line alarms (by id) an operator is working on; other stops wait for one. */
   attended: string[];
+  /** Guard doors in order: 0 shut, to ±1 open (the sign is the half that is open, toward -x or +x). */
+  guards: number[];
   /** Spring base conveyor: part positions (loop coordinate) and each cup: 0 empty, 1 full, 2 filling. */
   distribution: { items: number[]; cups: number[] };
   /**

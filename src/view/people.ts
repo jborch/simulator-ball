@@ -1,6 +1,8 @@
 // The operators as the simulation moves them (src/sim/people.ts): gowned cleanroom figures that
-// walk, stand at a station reading the alarm, and sit on the chairs.
+// walk, read the alarm on a handheld HMI, work with their hands at a machine or the test bench, and
+// sit on the chairs, facing the line or typing at the computer.
 import * as THREE from 'three';
+import type { Act } from '../sim/people';
 import type { Frame, PersonFrame } from '../sim/protocol';
 import { SIT } from '../sim/floor';
 import { lerp } from './build';
@@ -21,8 +23,11 @@ const STEP = 0.7;
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const wrapAngle = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
-/** How the handheld HMI is carried, and how it is read. */
-const CARRIED = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -Math.PI / 2));
+/** The handheld HMI hangs in a holster at the back of the right hip (screen out) when it isn't read. */
+const HOLSTER = new THREE.Vector3(-0.172, 0.93, -0.08);
+const CARRIED = new THREE.Quaternion().setFromRotationMatrix(
+  new THREE.Matrix4().makeRotationY(-0.35).multiply(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0))),
+);
 const READ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.5, 0, 0));
 
 /** One operator (hood, mask and goggles, coverall, gloves). Origin at the feet, facing +z. */
@@ -39,9 +44,9 @@ class Operator {
   private readonly palms: THREE.Object3D[] = [];
   private readonly head: THREE.Object3D;
   private readonly tablet: THREE.Object3D;
-  /** 0..1, easing toward what the simulation says: walking, and reading the HMI. */
+  /** 0..1, easing toward what the simulation says: walking, and what the hands do. */
   private walk = 0;
-  private read = 0;
+  private readonly doing = { read: 0, type: 0, work: 0 };
 
   constructor(
     private readonly id: number,
@@ -97,8 +102,12 @@ class Operator {
   update(p: PersonFrame, t: number, dt: number | null): void {
     const ease = dt === null ? 1 : 1 - Math.exp(-dt * 6);
     this.walk += (Math.min(1, p.v / 0.8) - this.walk) * ease;
-    this.read += ((p.reading ? 1 : 0) - this.read) * ease;
-    const { walk, read } = this;
+    const toward = (k: keyof typeof this.doing, acts: Act[]) => (this.doing[k] += ((acts.includes(p.act) ? 1 : 0) - this.doing[k]) * ease);
+    toward('read', ['read']);
+    toward('type', ['type']);
+    toward('work', ['work', 'door']);
+    const { walk } = this;
+    const { read, type, work } = this.doing;
     const sit = smooth(p.sit);
     const phase = (p.walked / STEP) * Math.PI;
     const idle = t * 1.7 + this.id * 1.9;
@@ -130,25 +139,34 @@ class Operator {
     this.arms.forEach((arm, k) => {
       const side = k ? 1 : -1;
       const a = (k ? swing : -swing) * 0.75;
-      arm.rotation.set(lerp(a, -0.34 + sway, read), 0, side * lerp(0.07, 0.12, read));
-      // The elbow bends more on the forward swing.
-      this.elbows[k].rotation.set(lerp(-0.22 - Math.max(0, -a) * 0.5, -1.16 - sway, read), -side * 0.42 * read, 0);
-      // Palms turned up under the tablet's edges when reading.
-      this.forearms[k].rotation.y = side * lerp(0.15, 0.75, read);
+      // Each pose: upper arm forward and out, elbow bent and turned in, palm turned (+ up, - down).
+      const poses: [number, number[]][] = [
+        // Hanging, or swinging with the walk; the elbow bends more on the forward swing.
+        [Math.max(0, 1 - read - type - work), [a, 0.07, -0.22 - Math.max(0, -a) * 0.5, 0, 0.15]],
+        // Palms turned up under the tablet's edges.
+        [read, [-0.34 + sway, 0.12, -1.16 - sway, 0.42, 0.75]],
+        // Forearms level over the desk, fingers going.
+        [type, [-0.36, 0.1, -1.2 + Math.sin(t * 9 + k * 2.1 + this.id) * 0.02, 0.3, -1.2]],
+        // Reaching in at belt height, the hands by turns.
+        [work, [-0.8 + Math.sin(t * 1.3 + k * 2.4 + this.id) * 0.14, 0.04, -0.45 + Math.sin(t * 2.1 + k * 1.7 + this.id) * 0.2, 0.2, -0.6]],
+      ];
+      const sum = poses.reduce((n, [w]) => n + w, 0);
+      const v = [0, 1, 2, 3, 4].map((i) => poses.reduce((n, [w, q]) => n + w * q[i], 0) / sum);
+      arm.rotation.set(v[0], 0, side * v[1]);
+      this.elbows[k].rotation.set(v[2], -side * v[3], 0);
+      this.forearms[k].rotation.y = side * v[4];
     });
     const look = Math.sin(idle * 0.23);
-    this.head.rotation.set(lerp(0.06, 0.42 + Math.sin(idle * 0.4) * 0.03, read), look * lerp(0.25 * (1 - walk), 0.06, read), 0);
+    const still = Math.max(0, 1 - read - type - work);
+    this.head.rotation.set(0.06 + read * (0.36 + Math.sin(idle * 0.4) * 0.03) + type * 0.12 + work * 0.3, look * (0.25 * (1 - walk) * still + 0.06 * (1 - still)), 0);
 
-    // The HMI: in the right hand by the leg, or between the palms, screen tilted up toward the face.
+    // The HMI: at the hip, or between the palms, screen tilted up toward the face.
     this.group.updateMatrixWorld(true);
     const inv = this.body.matrixWorld.clone().invert();
     const [l, r] = this.palms.map((palm) => palm.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv));
-    const held = l.clone().add(r).multiplyScalar(0.5);
+    const held = l.add(r).multiplyScalar(0.5);
     held.y += 0.01;
-    const down = l.clone();
-    down.x -= 0.012;
-    down.y -= 0.1;
-    this.tablet.position.copy(down).lerp(held, read);
+    this.tablet.position.copy(HOLSTER).lerp(held, read);
     this.tablet.quaternion.copy(CARRIED).slerp(READ, read);
   }
 }

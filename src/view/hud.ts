@@ -5,6 +5,7 @@ import type { ConnectionState } from '../sim/client';
 import { describeCatchAi } from './catchaiStatus';
 import type { Command, Frame } from '../sim/protocol';
 import { INCIDENT_KINDS, INCIDENT_TEXT, type IncidentKind } from '../sim/incidents';
+import { GUARD_DOORS } from '../sim/guards';
 import { SHIFT } from '../sim/people';
 import { LIGHTINGS, type SceneState, SHIFTS, type SimEvent } from '../sim/types';
 import { CAMERAS } from './cameras';
@@ -42,6 +43,7 @@ const STATUS_TEXT: Record<string, string> = {
   starved: 'Starved (waiting for parts)',
   fault: 'Fault',
   blocked: 'Blocked (outfeed full)',
+  doorOpen: 'Standing still: guard door open',
 };
 
 /** HTML overlay: machine controls, KPIs, station list, event log and mover inspector. */
@@ -89,6 +91,7 @@ export class Hud {
       const station = $<HTMLSelectElement>('#incident-cam').value;
       this.send({ type: 'incident', kind: $<HTMLSelectElement>('#incident-kind').value as IncidentKind, ...(station ? { station } : {}) });
     });
+    $('#doors').innerHTML = GUARD_DOORS.map((d, i) => `<span class="door" id="door-${i}" title="${d.id}: ${d.name}">${i + 1}</span>`).join('');
     const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
     const hour = (h: number) => `${h}`.padStart(2, '0');
     $('#scene-shift').innerHTML =
@@ -188,6 +191,7 @@ export class Hud {
     const shift = $<HTMLSelectElement>('#scene-shift');
     if (document.activeElement !== shift) shift.value = f.scene.shiftMode;
     const n = f.people.length;
+    f.guards.forEach((k, i) => ($(`#door-${i}`).dataset.open = String(k !== 0)));
     $('#shift-info').textContent = `${f.scene.shift[0].toUpperCase()}${f.scene.shift.slice(1)} shift · ${n} ${n === 1 ? 'person' : 'people'} in the hall`;
     const active = f.incidents.length ? ` · ${f.incidents.length} incident${f.incidents.length > 1 ? 's' : ''} on` : '';
     $('#scene-info').textContent = `seed ${f.scene.seed}${active}`;
@@ -442,6 +446,8 @@ export class Hud {
         return { time: at(e.logged), text: `Machine → ${e.state}`, cls: 'state' };
       case 'station':
         return { time: at(e.logged), text: `${short(e.process)}: ${e.message}${e.carrier ? ` (mover ${e.carrier})` : ''}`, cls: e.message.includes('cleared') ? 'ok' : 'warn' };
+      case 'door':
+        return { time: at(e.logged), text: `${short(e.device)}: ${e.message}`, cls: e.open ? 'warn' : 'ok' };
       case 'batch':
         return {
           time: at(e.logged),

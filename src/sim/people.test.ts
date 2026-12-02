@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { cells } from './cells';
 import { LINE } from './config';
-import { AIRLOCK, CHAIRS, DOOR, SIT } from './floor';
+import { AIRLOCK, BENCH, CHAIRS, DESK, DOOR } from './floor';
+import { END_BAY, GUARD_DOORS, zones } from './guards';
 import { type PeopleState, calls, createPeople, crew, shiftAt, stepPeople } from './people';
 import { createPlant } from './plant';
 import { stepRepairs } from './repairs';
@@ -11,6 +12,13 @@ import { steadyConfig } from './testing';
 import type { Shift } from './types';
 
 const DT = LINE.plcScan;
+
+/** Desk, test bench and the ends of the enclosure, with room for a body round them. */
+const SOLID = [
+  { x0: DESK.back, x1: DESK.front + 0.15, y0: DESK.from - 0.15, y1: DESK.to + 0.15 },
+  { x0: BENCH.back, x1: BENCH.front + 0.15, y0: BENCH.from, y1: BENCH.to },
+  { x0: -END_BAY.x - 0.2, x1: END_BAY.x + 0.2, y0: -END_BAY.y - 0.2, y1: END_BAY.y + 0.2 },
+];
 
 /** People in a hall whose line stands still, so only the test raises calls. Their repairs are the plant's. */
 function hall(shift: Shift = 'day', seed = 3) {
@@ -32,6 +40,14 @@ function hall(shift: Shift = 'day', seed = 3) {
   return { s, plant, run, seen, shift: (x: Shift) => (current = x) };
 }
 
+/** Nobody gets up of their own accord, or sits at the computer. */
+function calm(s: PeopleState): void {
+  for (const p of s.list) {
+    p.until = 1e9;
+    p.computer = false;
+  }
+}
+
 /** What must hold at every moment: nobody appears, vanishes, jumps or walks through things. */
 function check(s: PeopleState, before: Map<number, PeopleState['list'][number]>, shut: boolean, seen: { closest: number }): void {
   const hidden = (p: { x: number; y: number }) => AIRLOCK.some((a) => Math.hypot(a.x - p.x, a.y - p.y) < 0.1);
@@ -44,7 +60,8 @@ function check(s: PeopleState, before: Map<number, PeopleState['list'][number]>,
     before.delete(p.id);
     const step = Math.hypot(p.x - b.x, p.y - b.y);
     if (step > 1.4 * DT) throw new Error(`person ${p.id} jumped ${step} m`);
-    if (step > 0 && p.sit > 0) throw new Error(`person ${p.id} slid on the chair`);
+    if (step > 0 && p.sit > 0 && p.sit < 1) throw new Error(`person ${p.id} slid on the chair`);
+    for (const r of SOLID) if (p.x > r.x0 && p.x < r.x1 && p.y > r.y0 && p.y < r.y1 && p.sit === 0) throw new Error(`person ${p.id} in the furniture or the enclosure`);
     if (Math.abs(p.sit - b.sit) > DT) throw new Error(`person ${p.id} sat down at once`);
     for (const c of cells) if (Math.abs(p.x - c.x) < c.w / 2 + 0.2 && Math.abs(-p.y - c.z) < c.d / 2 + 0.2) throw new Error(`person ${p.id} in machine ${c.id}`);
     // Through the wall only by the door, and only when it is open.
@@ -52,6 +69,16 @@ function check(s: PeopleState, before: Map<number, PeopleState['list'][number]>,
     for (const q of s.list) if (q.id > p.id) seen.closest = Math.min(seen.closest, Math.hypot(p.x - q.x, p.y - q.y));
   }
   for (const b of before.values()) if (s.door > 0 || !hidden(b)) throw new Error(`person ${b.id} vanished at ${b.x}, ${b.y}`);
+}
+
+/** Runs the hall until a stop is cleared. Returns how long it took. */
+function clear(h: ReturnType<typeof hall>, left: () => number): number {
+  let t = 0;
+  for (; left() > 0; t += DT) {
+    if (t > 300) throw new Error('never cleared');
+    h.run(DT);
+  }
+  return t;
 }
 
 const ids = (s: PeopleState) => s.list.map((p) => p.id).sort();
@@ -93,40 +120,67 @@ describe('shifts', () => {
 });
 
 describe('operators', () => {
-  test('sit on chairs when nothing is wrong, and go round the line now and then', () => {
-    const h = hall('evening');
-    let far = 0;
-    let seated = 0;
+  /** How each shift spends a quiet hour, as a share of its time. */
+  const hour = (shift: Shift) => {
+    const h = hall(shift, 6);
+    const share = { computer: 0, seated: 0, walking: 0, machines: 0, bench: 0, out: 0 };
     let n = 0;
-    h.run(900, (s) => {
-      far = Math.max(far, ...s.list.map((p) => p.x));
+    h.run(3600, (s) => {
+      n += crew(shift).length;
+      share.out += s.out.length;
       for (const p of s.list) {
-        n++;
-        if (p.sit === 1) {
-          seated++;
-          expect(CHAIRS.some((c) => Math.hypot(c.x + SIT.back - p.x, c.y - p.y) < 0.01)).toBe(true);
-        }
+        if (p.act === 'type') share.computer++;
+        if (p.sit > 0) share.seated++;
+        else if (p.v > 0) share.walking++;
+        else if (p.goal.type === 'look') share.machines++;
+        else if (p.goal.type === 'bench') share.bench++;
+        if (p.sit === 1) expect(CHAIRS.some((c) => Math.abs(Math.hypot(c.x - p.x, c.y - p.y) - 0.42) < 0.01)).toBe(true);
       }
     });
-    expect(far).toBeGreaterThan(4);
-    expect(seated / n).toBeGreaterThan(0.7);
-    expect(seated / n).toBeLessThan(0.98);
+    for (const k of Object.keys(share) as (keyof typeof share)[]) share[k] /= n;
+    return share;
+  };
+
+  test('the day shift works at the computer, the bench and elsewhere; the night shift walks the line', () => {
+    const [day, evening, night] = [hour('day'), hour('evening'), hour('night')];
+    expect(day.computer).toBeGreaterThan(0.4);
+    expect(day.out).toBeGreaterThan(0.05);
+    expect(day.bench).toBeGreaterThan(0.05);
+    expect(night.out).toBe(0);
+    expect(night.walking + night.machines).toBeGreaterThan(0.5);
+    expect(night.walking).toBeGreaterThan(3 * day.walking);
+    expect(evening.walking).toBeGreaterThan(day.walking);
+    expect(evening.walking).toBeLessThan(night.walking);
+    expect(night.computer).toBeLessThan(evening.computer);
+    expect(evening.computer).toBeLessThan(day.computer);
+  }, 30_000);
+
+  test('it takes someone at the computer longer to get to a fault than someone facing the line', () => {
+    const time = (computer: boolean) => {
+      const h = hall('day', 4);
+      calm(h.s);
+      for (const p of h.s.list) p.computer = computer;
+      h.run(3);
+      h.plant.feeders[0].jam = 10;
+      return clear(h, () => h.plant.feeders[0].jam);
+    };
+    expect(time(true)).toBeGreaterThan(time(false) + 4);
   });
 
   test('walk to a station with a fault, stay until it is cleared, and go back to a chair', () => {
     const h = hall();
     h.run(2);
-    h.s.nextRound = 1000;
+    calm(h.s);
     const i = LINE.stations.findIndex((d) => d.robots?.length);
     h.plant.stations[i].robots[0].fault = 60;
     h.run(25);
     expect(h.plant.stations[i].robots[0].fault).toBeLessThan(58);
     const at = calls(h.plant, LINE)[0];
-    const there = h.s.list.filter((p) => p.working);
+    const there = h.s.list.filter((p) => p.act === 'work');
     expect(there).toHaveLength(1);
     expect(Math.hypot(there[0].x - at.x, there[0].y - at.y)).toBeLessThan(0.01);
     h.run(20);
-    expect(there[0].working).toBe(true);
+    expect(there[0].act).toBe('work');
     h.plant.stations[i].robots[0].fault = 0;
     h.run(25);
     expect(h.s.list.every((p) => p.sit === 1)).toBe(true);
@@ -142,7 +196,7 @@ describe('operators', () => {
     for (const r of raise) {
       r()(60);
       h.run(22);
-      expect(h.s.list.filter((p) => p.working)).toHaveLength(1);
+      expect(h.s.list.filter((p) => p.act === 'work')).toHaveLength(1);
       r()(0);
       h.run(12);
     }
@@ -172,20 +226,10 @@ describe('operators', () => {
     expect(near / moments).toBeLessThan(0.0005);
   });
 
-  /** Runs the hall until a stop is cleared. Returns how long it took. */
-  const clear = (h: ReturnType<typeof hall>, left: () => number): number => {
-    let t = 0;
-    for (; left() > 0; t += DT) {
-      if (t > 300) throw new Error('never cleared');
-      h.run(DT);
-    }
-    return t;
-  };
-
   test('a stop lasts longer the further away they are', () => {
     const time = (feeder: string) => {
       const h = hall('day', 4);
-      h.s.nextRound = 1000;
+      calm(h.s);
       h.run(1);
       const f = h.plant.feeders.find((x) => x.id === feeder)!;
       f.jam = 20;
@@ -199,7 +243,7 @@ describe('operators', () => {
 
   test('a stop nobody is at is not worked off; with everyone busy it waits its turn', () => {
     const h = hall('night');
-    h.s.nextRound = 1000;
+    calm(h.s);
     const p = h.plant;
     const [a, b, c] = ['bodies', 'housings'].map((id) => p.feeders.find((f) => f.id === id)!).concat(p.feeders.find((f) => f.id === 'bases')!);
     a.jam = b.jam = 40;
@@ -260,7 +304,7 @@ describe('operators', () => {
 
   test("a call isn't left waiting for ever by new ones where the operators already are", () => {
     const h = hall('night', 5);
-    h.s.nextRound = 1e9;
+    calm(h.s);
     const p = h.plant;
     const em11 = p.stations[LINE.stations.findIndex((d) => d.id === 'EM11')].robots;
     em11[0].fault = 20;
@@ -342,4 +386,78 @@ describe('operators', () => {
     s.advance(0.1);
     expect(s.frame().scene).toMatchObject({ shift: 'evening', lighting: 'dim' });
   });
+});
+
+describe('guard doors', () => {
+  test('are opened to fix something and shut again after it, and only by whoever stands there', () => {
+    const h = hall('evening', 8);
+    const z = zones(LINE);
+    const opened: number[] = [];
+    const was = h.plant.guards.map(() => false);
+    const watch = (s: PeopleState) =>
+      h.plant.guards.forEach((g, i) => {
+        if (g.k > 0 && !was[i]) opened.push(i);
+        was[i] = g.k > 0;
+        const at = s.list.filter((p) => p.goal.type === 'call' && p.goal.door === i && p.path.length === 0);
+        if (g.k > 0) expect(at).toHaveLength(1);
+        if (g.k > 0) expect(Math.abs(at[0].x - (GUARD_DOORS[i].x + (g.leaf * GUARD_DOORS[i].w) / 4))).toBeLessThan(0.01);
+      });
+    const things: [() => number, (v: number) => void, number][] = [
+      ...h.plant.stations.flatMap((st, i) => st.robots.map((r): [() => number, (v: number) => void, number] => [() => r.fault, (v) => (r.fault = v), z.stations[i].door])),
+      ...h.plant.feeders.map((f): [() => number, (v: number) => void, number] => [() => f.jam, (v) => (f.jam = v), z.feeders[f.id].door]),
+    ];
+    for (const [get, set, door] of things) {
+      opened.length = 0;
+      set(8);
+      for (let t = 0; get() > 0 && t < 120; t += DT) h.run(DT, watch);
+      expect(get()).toBe(0);
+      h.run(3, watch);
+      expect(opened).toEqual([door]);
+      expect(h.plant.guards.every((g) => g.k === 0)).toBe(true);
+    }
+  }, 30_000);
+
+  test('nothing is worked off until the door is open', () => {
+    const h = hall();
+    calm(h.s);
+    h.plant.feeders[0].jam = 10;
+    h.run(40, () => {
+      if (h.plant.attended.length) expect(h.plant.guards[zones(LINE).feeders.bodies.door].k).toBe(1);
+    });
+    expect(h.plant.feeders[0].jam).toBe(0);
+  });
+
+  test('the robots behind an open door stand still, the others go on', () => {
+    const s = new Simulation({ seed: 5, shift: 'night', cfg: steadyConfig() });
+    s.command({ type: 'start' });
+    s.advance(90);
+    s.command({ type: 'fault', target: 'EM14B' });
+    const z = zones(LINE);
+    const door = z.stations[LINE.stations.findIndex((d) => d.id === 'EM14B')].door;
+    const behind = s.state.plant.stations.filter((_, i) => z.stations[i].door === door).flatMap((x) => x.robots);
+    const others = s.state.plant.stations.filter((_, i) => z.stations[i].door !== door).flatMap((x) => x.robots);
+    const pose = (rs: typeof behind) => JSON.stringify(rs.map((r) => [r.a, r.r, r.z]));
+    let open = 0;
+    let moved = 0;
+    let elsewhere = 0;
+    for (let t = 0; t < 120; t += 0.01) {
+      const was = s.state.plant.guards[door].k > 0;
+      const [a, b] = [pose(behind), pose(others)];
+      s.advance(0.01);
+      if (!was || s.state.plant.guards[door].k === 0) continue;
+      open++;
+      if (pose(behind) !== a) moved++;
+      if (pose(others) !== b) elsewhere++;
+    }
+    expect(behind.length).toBe(4);
+    expect(open).toBeGreaterThan(1000);
+    expect(moved).toBe(0);
+    expect(elsewhere).toBeGreaterThan(100);
+    // Opening and shutting is reported once each, with the same device.
+    const doors = s.drainEvents().filter((e) => e.kind === 'door');
+    expect(doors.map((e) => [e.device, e.open])).toEqual([
+      [`${LINE.id}-UN01-${GUARD_DOORS[door].id}`, true],
+      [`${LINE.id}-UN01-${GUARD_DOORS[door].id}`, false],
+    ]);
+  }, 30_000);
 });

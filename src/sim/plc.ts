@@ -2,7 +2,8 @@
 // state machine per station, and writes actuators (gates, robot jobs, camera, RFID, belt). It
 // never touches mover positions or loads directly; it only knows what tags and sensors tell it.
 import type { LineConfig, RobotDef, StationDef } from './config';
-import { carrierId, emit, feederId, now, placers, processId, setMachine, stationSteps, startBatch } from './machine';
+import { GUARD_DOORS, zones } from './guards';
+import { carrierId, doorDeviceId, emit, feederId, now, placers, processId, setMachine, stationSteps, startBatch } from './machine';
 import { type Inputs, readInputs } from './plant';
 import { closeTray, recordCycle, recordOutput } from './records';
 import { scanAlarms } from './alarms';
@@ -12,7 +13,7 @@ import { scanSublines } from './sublines';
 import { scanTrays } from './trays';
 import { leftMover, startJob } from './robot';
 import { copyTag } from './tags';
-import type { Batch, Op, PlaceOp, PlcState, Robot, SimState, Tag } from './types';
+import type { Batch, DoorEvent, Op, PlaceOp, PlcState, Robot, SimState, Tag } from './types';
 
 export function createPlc(cfg: LineConfig): PlcState {
   return {
@@ -49,6 +50,7 @@ export function createPlc(cfg: LineConfig): PlcState {
     jammed: {},
     alarms: {},
     misses: 0,
+    doors: GUARD_DOORS.map(() => null),
   };
 }
 
@@ -62,6 +64,7 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
   scanMachine(s, cfg);
   scanFaults(s, cfg, dt);
   scanAlarms(s, cfg);
+  scanDoors(s, cfg);
   if (plant.estop) return;
   scanSublines(s, cfg);
   scanDial(s, cfg);
@@ -69,6 +72,7 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
   scanTrays(s, cfg);
 
   const canStart = plc.machine === 'Starting' || plc.machine === 'Execute' || plc.machine === 'Completing';
+  const zone = zones(cfg);
   cfg.stations.forEach((def, i) => {
     const robots = plant.stations[i].robots;
     // A picked pen counts as output once the robot has let go of it over the tray or bin.
@@ -77,6 +81,7 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
       if (plc.stations[i].output) recordOutput(s, cfg, i);
     }
     scanStation(s, cfg, io, i, canStart, dt);
+    if (robots.length && plant.guards[zone.stations[i].door].k > 0) plc.stations[i].status = 'doorOpen';
     if (robots.some((r) => r.fault > 0)) plc.stations[i].status = 'fault';
     // Pre-pick: a robot with a part source fetches the next part while movers index, as long as
     // more parts will be needed. While stopping it only fetches for a mover it's committed to.
@@ -183,6 +188,23 @@ function scanMachine(s: SimState, cfg: LineConfig): void {
  */
 export function batchPens(cfg: LineConfig, b: Batch): number {
   return (b.target + b.traysRejected) * cfg.traySize;
+}
+
+/** The guard doors as they are now, for a receiver that only just started listening. */
+export function doorStates(s: SimState, cfg: LineConfig): DoorEvent[] {
+  return GUARD_DOORS.map((def, i) => ({ kind: 'door', device: doorDeviceId(cfg, def), open: s.plc.doors[i] !== null, message: '', initial: true, logged: now(s) }));
+}
+
+/** Reports guard doors opening and shutting (the interlock switch breaks as soon as one moves). */
+function scanDoors(s: SimState, cfg: LineConfig): void {
+  GUARD_DOORS.forEach((def, i) => {
+    const open = s.plant.guards[i].k > 0;
+    const since = s.plc.doors[i];
+    if (open === (since !== null)) return;
+    s.plc.doors[i] = open ? s.plant.t : null;
+    const message = open ? `${def.name}: guard door opened` : `${def.name}: guard door closed after ${Math.round(s.plant.t - since!)} s`;
+    emit(s, { kind: 'door', device: doorDeviceId(cfg, def), open, message, logged: now(s) });
+  });
 }
 
 /** Reports fault inputs (robot axis faults, feeder jams) as events when they change. */
