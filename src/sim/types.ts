@@ -475,7 +475,7 @@ export interface PlcState {
   /** Alarms and EM00's drop count last seen, to emit events on change. */
   alarms: Record<string, boolean>;
   /** Movers reported stuck, and the station they were on their way to. */
-  stuck: { moverId: number; process: string }[];
+  stuck: { incident: number; moverId: number; process: string }[];
   misses: number;
   /** When each guard door was opened (sim time), null while it is shut. */
   doors: (number | null)[];

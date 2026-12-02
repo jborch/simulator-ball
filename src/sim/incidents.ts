@@ -81,6 +81,8 @@ export interface Incident {
   target?: string;
   /** missingSpring, tiltedPen, emptyMover, droppedPart, jam, dragging: the mover. */
   moverId?: number;
+  /** emptyMover: the pen that fell out of it, if that landed on the belt (an incident of its own). */
+  pen?: number;
   /** jam: seconds the belt has been running under it. */
   still?: number;
   /** loosePen: where it lies on the belt, as a loop position and an offset across it (m, + outward). */
@@ -105,6 +107,8 @@ export interface IncidentChange {
   event: 'start' | 'develop' | 'stop' | 'end';
   t: number;
   incident: Incident;
+  /** Loop position of what goes round with the belt. */
+  position: number | null;
   how?: 'fixed' | 'repaired' | 'gone';
 }
 
@@ -145,7 +149,7 @@ export function createIncidents(seed: number): IncidentState {
 
 function note(p: PlantState, event: IncidentChange['event'], incident: Incident, how?: IncidentChange['how']): void {
   const { log } = p.incidents;
-  log.push({ event, t: p.t, incident: { ...incident }, ...(how ? { how } : {}) });
+  log.push({ event, t: p.t, incident: { ...incident }, position: movingAt(p, incident), ...(how ? { how } : {}) });
   if (log.length > MAX_LOG) log.shift();
 }
 
@@ -154,6 +158,12 @@ function end(p: PlantState, x: Incident, how: NonNullable<IncidentChange['how']>
   st.list = st.list.filter((y) => y !== x);
   if (how === 'fixed' && x.kind !== 'jam') st.averted++;
   note(p, 'end', x, how);
+  // Putting a pen back in its mover takes it off the belt.
+  const pen = how !== 'gone' && st.list.find((y) => y.id === x.pen);
+  if (pen) {
+    st.list = st.list.filter((y) => y !== pen);
+    note(p, 'end', pen, how);
+  }
 }
 
 /** It has stopped the line: from here on it is the stop that is repaired. */
@@ -161,6 +171,14 @@ function stopped(p: PlantState, x: Incident, stop: string): void {
   x.stop = stop;
   p.incidents.stops++;
   note(p, 'stop', x);
+}
+
+/** The PLC has noticed a stuck mover. If nothing else brought it about, that is the first its log says of the stop. */
+export function jamReported(p: PlantState, x: Incident): void {
+  const stop = incidentCall(x);
+  if (p.incidents.list.some((y) => y.stop === stop)) return;
+  p.incidents.stops++;
+  note(p, 'stop', { ...x, stop });
 }
 
 /** A stop has been repaired: whatever caused it is put right with it. */
@@ -222,7 +240,7 @@ export function checkStation(p: PlantState, cfg: LineConfig, station: string): b
   if (!def) return false;
   const L = trackLength(cfg.track);
   const near = (s: number) => Math.min(forward(s, def.s, L), forward(def.s, s, L)) <= LOOK_ROUND;
-  const there = p.incidents.list.filter((x) => x.kind !== 'jam' && !x.stop && x.k > 0.1 && near(movingAt(p, x) ?? cfg.stations.find((d) => d.id === x.station)!.s));
+  const there = p.incidents.list.filter((x) => !x.stop && x.k > 0.1 && near(movingAt(p, x) ?? cfg.stations.find((d) => d.id === x.station)!.s));
   for (const x of there) if (!x.seen) callTo(p, cfg, x);
   if (there.length) return true;
   const { door, leaf } = doorAt(cfg, def.s);
@@ -280,6 +298,7 @@ export function injectIncident(p: PlantState, cfg: LineConfig, kind: IncidentKin
     const s = freeSpot(p, cfg, m.s, 0, 0.3);
     if (s !== null) {
       const pen: Incident = { ...base(p, cfg, 'loosePen', def.id), s, offset: 0.01, angle: 0.08, parts: [...m.load!.parts] };
+      inc.pen = pen.id;
       st.list.push(pen);
       note(p, 'start', pen);
     }
@@ -302,17 +321,18 @@ function gradual(p: PlantState, cfg: LineConfig, kind: GradualKind, def: LineCon
     breaks: uniform(rng, 0.8, 1),
     angle: random(rng) < 0.5 ? -1 : 1,
   });
-  if (kind === 'beltSplice') return list.some((x) => x.kind === kind) ? null : { ...start(def.id), target: 'belt' };
+  /** The station nearest to something that is on the move. */
+  const nearest = (at: number) => cfg.stations.reduce((a, b) => (apart(b.s, at) < apart(a.s, at) ? b : a)).id;
+  const apart = (a: number, b: number) => Math.min(forward(a, b, L), forward(b, a, L));
+  if (kind === 'beltSplice') return list.some((x) => x.kind === kind) ? null : { ...start(nearest(p.splice)), target: 'belt' };
   if (kind === 'dragging') {
     const free = p.movers.filter((m) => !list.some((x) => x.moverId === m.id));
     if (!free.length) return null;
-    return { ...start(def.id), moverId: free.reduce((a, b) => (forward(b.s, def.s, L) < forward(a.s, def.s, L) ? b : a)).id };
+    const m = free.reduce((a, b) => (forward(b.s, def.s, L) < forward(a.s, def.s, L) ? b : a));
+    return { ...start(nearest(m.s)), moverId: m.id };
   }
   // The nearest to the station that nothing is wrong with yet.
-  const away = (x: { station: string }) => {
-    const s = cfg.stations.find((d) => d.id === x.station)!.s;
-    return Math.min(forward(s, def.s, L), forward(def.s, s, L));
-  };
+  const away = (x: { station: string }) => apart(cfg.stations.find((d) => d.id === x.station)!.s, def.s);
   const free = targets(cfg, kind).filter((x) => !list.some((y) => y.target === x.id));
   if (!free.length) return null;
   const least = Math.min(...free.map(away));
@@ -363,7 +383,7 @@ function sudden(p: PlantState, cfg: LineConfig, kind: IncidentKind, def: LineCon
     }
     case 'missingSpring': {
       // The spring shows through the body until the housing goes on, so pick a pen in that state.
-      const m = upstream.find((x) => x.load?.parts.includes('spring') && !x.load.parts.includes('housing')) ?? upstream.find((x) => x.load);
+      const m = upstream.find((x) => x.load?.parts.includes('spring') && !x.load.parts.includes('housing'));
       return m ? { ...start(), moverId: m.id } : null;
     }
     case 'tiltedPen':
@@ -398,19 +418,31 @@ export function dragOf(p: PlantState, moverId: number): number {
   return 0.35 * (p.incidents.list.find((x) => x.kind === 'dragging' && x.moverId === moverId)?.k ?? 0);
 }
 
+/** The pen has fallen out of a mover: there is nothing in it, whatever its tag says. */
+export function isEmpty(p: PlantState, moverId: number): boolean {
+  return p.incidents.list.some((x) => x.kind === 'emptyMover' && x.moverId === moverId);
+}
+
+/** The pen on a mover has no spring in it, whatever its tag says. */
+export function lacksSpring(p: PlantState, moverId: number): boolean {
+  return p.incidents.list.some((x) => x.kind === 'missingSpring' && x.moverId === moverId);
+}
+
 export function isStuck(p: PlantState, moverId: number): boolean {
   return p.incidents.list.some((x) => x.kind === 'jam' && x.moverId === moverId);
 }
 
 /**
  * A robot comes down on a mover. If something is wrong with the pen or the mover it may run into it,
- * and stops: returns whether it did (and how long the repair takes).
+ * and stops: returns the repair it takes, or 0. Closing on nothing where there should be a good pen
+ * (`picking`) always stops it, so a pen that has fallen out is never packed.
  */
-export function runsInto(p: PlantState, cfg: LineConfig, robotId: string, step: string | undefined, moverId: number): Robot['fault'] {
+export function runsInto(p: PlantState, cfg: LineConfig, robotId: string, step: string | undefined, moverId: number, picking: boolean): Robot['fault'] {
   for (const x of p.incidents.list) {
     if (x.moverId !== moverId || x.stop) continue;
     const { strike } = cfg.incidents;
-    const chance = x.kind === 'missingSpring' ? (step === 'springBase' ? strike.missingSpring : 0) : x.kind === 'droppedPart' || x.kind === 'tiltedPen' || x.kind === 'emptyMover' ? strike[x.kind] : 0;
+    const gone = x.kind === 'emptyMover' && picking;
+    const chance = gone ? Number(p.movers[moverId - 1].tag.status === 'ok') : x.kind === 'missingSpring' ? (step === 'springBase' ? strike.missingSpring : 0) : x.kind === 'droppedPart' || x.kind === 'tiltedPen' || x.kind === 'emptyMover' ? strike[x.kind] : 0;
     if (chance === 0 || random(p.incidents.rng) >= chance) continue;
     stopped(p, x, robotId);
     return damage(p, cfg, step === 'springBase' ? cfg.faults.overloadRepair : cfg.faults.robotRepair);
@@ -424,6 +456,9 @@ const damage = (p: PlantState, cfg: LineConfig, range: [number, number]) => unif
 /** A gradual one has gone far enough: the equipment stops, if it is at work. Returns whether it did. */
 function breakDown(p: PlantState, cfg: LineConfig, x: Incident): boolean {
   const f = cfg.faults;
+  const zone = zones(cfg);
+  const shut = (door: number) => p.guards[door].k === 0;
+  /** (Nothing breaks down while it stands still.) */
   const alarm = (id: AlarmId): boolean => {
     if (p.alarms[id] > 0) return false;
     stopped(p, x, id);
@@ -438,8 +473,7 @@ function breakDown(p: PlantState, cfg: LineConfig, x: Incident): boolean {
     case 'debris': {
       const i = cfg.stations.findIndex((d) => d.robots?.some((r) => r.id === x.target));
       const robot = p.stations[i].robots[cfg.stations[i].robots!.findIndex((r) => r.id === x.target)];
-      const at = zones(cfg).robots[x.target!].door;
-      if (robot.fault > 0 || p.guards[at].k > 0 || (x.kind === 'debris' ? robot.phase !== 'press' : robot.phase !== 'move')) return false;
+      if (robot.fault > 0 || !shut(zone.stations[i].door) || (x.kind === 'debris' ? robot.phase !== 'press' : robot.phase !== 'move')) return false;
       stopped(p, x, x.target!);
       robot.faultKind = x.kind === 'debris' ? 'overload' : 'axis';
       robot.fault = damage(p, cfg, x.kind === 'debris' ? f.overloadRepair : f.robotRepair);
@@ -453,9 +487,9 @@ function breakDown(p: PlantState, cfg: LineConfig, x: Incident): boolean {
       return true;
     }
     case 'labelWeb':
-      return p.dial.phase === 'index' && alarm('dialJam');
+      return p.dial.phase === 'index' && p.feedersOn && shut(zone.dial) && alarm('dialJam');
     case 'trayStack':
-      return p.tray.changing > 0 && alarm('trayJam');
+      return p.tray.changing > 0 && shut(zone.trays) && shut(zone.outfeed) && alarm('trayJam');
     case 'beltSplice':
       return alarm('belt');
     case 'dragging': {
@@ -513,7 +547,7 @@ export function stepIncidents(p: PlantState, cfg: LineConfig, dt: number): void 
     }
     if (x.stop) continue;
     if (x.growth > 0) {
-      if (!running) continue;
+      if (!running || p.attended.includes(incidentCall(x))) continue;
       const quarter = Math.floor(x.k * 4);
       x.k = Math.min(1, x.k + x.growth * dt);
       if (Math.floor(x.k * 4) > quarter && x.k < 1) note(p, 'develop', x);

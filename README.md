@@ -229,8 +229,8 @@ along one is shows in the picture, and a few also affect the process before the 
 | Pen lying loose on the belt | Catches on a gate: mover stuck |
 | Part dropped on a mover | A robot runs into it: axis fault |
 | Pen tilted in its fixture | The same |
-| Pen fallen out of its mover (and lying on the belt) | The same |
-| Pen without its spring | Press overload at EM14 |
+| Pen fallen out of its mover (and lying on the belt) | The same; otherwise the next check rejects the mover, or EM60's robot stops when it closes on nothing |
+| Pen without its spring | Press overload at EM14; otherwise the next check rejects it |
 
 Left until it breaks, the repair takes half as long again. **Seen in time, it takes an operator
 some seconds behind an open door and nothing stops:** *Send someone to look* in the **Early signs** panel,
@@ -246,8 +246,8 @@ It's worth this much in simulation (36 hours of each, all shifts):
 | | Good pens an hour |
 | --- | --- |
 | No early signs (`INCIDENTS=off`) | 860 |
-| With them, and nobody watching the cameras | 805 |
-| With them, and someone sent once they are 40 % developed | 843 |
+| With them, and nobody watching the cameras | 799 |
+| With them, and someone sent once they are 40 % developed | 834 |
 
 By default they happen by themselves, about 4 developing and 2 sudden ones an hour (`incidents` in
 `src/sim/config.ts`), always where a camera can see them. Turn that off with `INCIDENTS=off` or in the panel,
@@ -256,7 +256,9 @@ it takes to develop. Other stops still come without any sign.
 
 The server logs each one, and with `INCIDENT_LOG` also writes it to a file, to score a detector against:
 when it started, each quarter of its development, what it stopped and how it ended (`fixed` in time, `repaired` after it had
-stopped something, or `gone` with its pen). Times are in UTC and `after` is seconds since the start:
+stopped something, or `gone` with its pen). Times are in UTC and `after` is seconds since the start.
+What goes round with the belt also has its `position`, as a loop position in metres (as `s` in the config): it isn't in view of the camera at `station`
+all the time.
 
 ```json
 {"event":"start","time":"2026-12-02T11:14:44.237Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0}

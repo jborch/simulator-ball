@@ -51,6 +51,8 @@ export interface IncidentRecord {
   moverId?: number;
   /** The robot or feeder it is on, or 'label', 'destacker' or 'belt'. */
   target?: string;
+  /** Where it is on the belt now (loop position, m), for what goes round with it. */
+  position?: number;
   /** Gradual ones: how far it has developed, 0..1. */
   severity?: number;
   /** Seconds since it started. */
@@ -191,7 +193,7 @@ export class LineHost {
 
   /** Logs what has happened to the visible incidents since the last call. */
   private trackIncidents(): void {
-    for (const { event, t, incident: x, how } of this.sim.drainIncidents()) {
+    for (const { event, t, incident: x, how, position } of this.sim.drainIncidents()) {
       const after = Math.round((t - x.t) * 10) / 10;
       const mover = x.moverId !== undefined && x.kind !== 'jam' ? ` (mover ${x.moverId})` : '';
       const what = `incident #${x.id} ${event}: ${INCIDENT_TEXT[x.kind]} near ${x.station}${x.target ? ` (${x.target})` : mover}`;
@@ -204,6 +206,7 @@ export class LineHost {
         station: x.station,
         ...(x.moverId !== undefined ? { moverId: x.moverId } : {}),
         ...(x.target !== undefined ? { target: x.target } : {}),
+        ...(position !== null ? { position: Math.round(position * 1000) / 1000 } : {}),
         ...(x.growth > 0 ? { severity: Math.round(x.k * 100) / 100 } : {}),
         ...(event !== 'start' ? { after } : {}),
         ...(x.stop !== undefined ? { stop: x.stop } : {}),

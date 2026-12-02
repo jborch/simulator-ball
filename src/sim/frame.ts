@@ -111,7 +111,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     })),
     door: r3(s.people.door),
     cart: cartFrame(s),
-    incidents: plant.incidents.list.map(({ t: _t, growth: _g, breaks: _b, work: _w, stop: _stop, seen: _seen, still: _still, ...rest }) => ({
+    incidents: plant.incidents.list.map(({ t: _t, growth: _g, breaks: _b, work: _w, stop: _stop, seen: _seen, still: _still, pen: _pen, ...rest }) => ({
       ...rest,
       k: r3(rest.k),
       ...(rest.s !== undefined ? { s: mm(rest.s) } : {}),

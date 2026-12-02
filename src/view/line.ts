@@ -35,6 +35,7 @@ export class LineView {
   private readonly enclosure = new EnclosureView();
   private readonly beltTex: THREE.Texture;
   private beltTravel = 0;
+  private spliceAt = 0;
   /** Splice of the belt strands, carried round with the belt. */
   private readonly seam = new THREE.Group();
   private openSplice: OpenSplice | null = null;
@@ -211,7 +212,10 @@ export class LineView {
     this.enclosure.update(f.guards.map((k, i) => lerp(sample.a.guards[i], k, sample.alpha)));
     // The belt's splice travels round with it, and tells how far the belt has gone.
     const at = sample.a.splice + forward(sample.a.splice, f.splice, this.L) * sample.alpha;
-    this.beltTravel += forward(this.beltTravel % this.L, at % this.L, this.L);
+    // (A step back is rounding, or a new connection.)
+    const step = forward(this.spliceAt, at, this.L);
+    if (step < this.L / 2) this.beltTravel += step;
+    this.spliceAt = at;
     this.beltTex.offset.y = -this.beltTravel / RIB;
     const sp = pose(this.cfg.track, at % this.L);
     const open = wearOf(sample.a, 'beltSplice', 'belt');

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { parseToHost } from '../server/validate';
 import { CAMERAS } from '../view/cameras';
-import { GRADUAL_KINDS, type GradualKind, INCIDENT_KINDS, type IncidentChange, type IncidentKind, PEN_LENGTH } from './incidents';
+import { GRADUAL_KINDS, type GradualKind, INCIDENT_KINDS, type IncidentChange, type IncidentKind, PEN_LENGTH, doorAt } from './incidents';
+import { standAt } from './guards';
 import { Simulation } from './simulation';
 import { steadyConfig } from './testing';
 import { forward, trackLength } from './track';
@@ -239,6 +240,126 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     s.command({ type: 'fault', target: 'EM60' });
     s.advance(0.1);
     expect(p.goal).toMatchObject({ type: 'call', id: 'EM60' });
+  });
+
+  test('someone waiting at a door makes room for who comes to a stop there', () => {
+    const s = sim();
+    const [a, b] = s.state.people.list;
+    for (const p of [a, b]) p.until = 1e9;
+    s.command({ type: 'incident', kind: 'beltSplice', station: 'EM11', seconds: 3600 });
+    const inc = list(s)[0];
+    inc.k = 0.5;
+    inc.seen = { door: 0, leaf: -1, waited: 0 };
+    expect(until(s, () => [a, b].some((p) => p.goal.type === 'call' && p.path.length === 0 && p.v === 0 && p.sit === 0), 60)).toBe(true);
+    const waiting = [a, b].find((p) => p.goal.type === 'call')!;
+    // The belt stops with the splice elsewhere, and the other operator comes by in the aisle, nearer to the other half of the door.
+    const other = waiting === a ? b : a;
+    s.command({ type: 'hold' });
+    until(s, () => s.state.plant.beltSpeed === 0, 60);
+    s.state.plant.splice = 8;
+    const at = { door: 0, leaf: 1 as const, ...standAt(0, 1) };
+    Object.assign(other, { x: at.x, y: 2.8, sit: 0, v: 0, wait: 0, path: [], heading: -Math.PI / 2, goal: { type: 'look', ...at } });
+    s.state.plant.stations[0].robots[1].fault = 20;
+    s.advance(0.1);
+    expect(other.goal).toMatchObject({ type: 'call', id: 'EM11-SPRING' });
+    expect(waiting.goal.type).not.toBe('call');
+    expect(until(s, () => s.state.plant.stations[0].robots[1].fault === 0, 40)).toBe(true);
+  });
+
+  test('a pen that has fallen out is never packed: the checks reject the mover, or the packing robot stops on it', () => {
+    for (const station of ['EM14B', 'EM40', 'EM50', 'EM60']) {
+      const s = sim();
+      s.cfg.incidents.strike.emptyMover = 0;
+      s.state.people.list.forEach((p) => (p.until = 1e9));
+      s.advance(60);
+      s.command({ type: 'incident', kind: 'emptyMover', station });
+      const inc = list(s)[0];
+      const m = s.state.plant.movers[inc.moverId! - 1];
+      const { srId } = m.load!;
+      const { status } = m.tag;
+      expect(until(s, () => !list(s).includes(inc), 400)).toBe(true);
+      const how = s.drainIncidents().find((c) => c.event === 'end' && c.incident.id === inc.id)!.how;
+      if (how === 'gone') {
+        // Rejected with an empty gripper: recorded as a reject, not packed.
+        s.advance(10);
+        const records = s.drainEvents().filter((e) => e.kind === 'processed' && e.scopedId === srId);
+        expect(records.some((e) => e.kind === 'processed' && e.properties?.['Reject Cause'])).toBe(true);
+      } else {
+        // Put back by whoever came to the robot; the one on the belt is gone too.
+        expect(how).toBe('repaired');
+        expect(status).toBe('ok');
+        expect(list(s).some((x) => x.id === inc.pen)).toBe(false);
+      }
+    }
+  });
+
+  test('a pen without its spring fails the next check', () => {
+    const s = sim();
+    s.cfg.incidents.strike.missingSpring = 0;
+    s.command({ type: 'incident', kind: 'missingSpring', station: 'EM14B' });
+    const m = s.state.plant.movers[list(s)[0].moverId! - 1];
+    expect(until(s, () => m.tag.status === 'nok', 120)).toBe(true);
+    expect(until(s, () => list(s).length === 0, 120)).toBe(true);
+  });
+
+  test('a stopped belt is mended through the half door where the splice has come to rest', () => {
+    for (const at of [0.6, 0.68, 1.4, 5.0, 9.9]) {
+      const s = sim();
+      s.state.plant.splice = at;
+      s.command({ type: 'fault', target: 'BELT' });
+      expect(until(s, () => s.state.plant.attended.includes('belt'), 60)).toBe(true);
+      const { door, leaf } = doorAt(s.cfg, s.state.plant.splice);
+      expect(s.state.plant.guards[door]).toEqual({ k: 1, leaf });
+    }
+  });
+
+  test('a mover stuck during an E-stop can be freed by someone sent to look; each jam is reported and cleared once', () => {
+    const s = sim();
+    s.command({ type: 'abort' });
+    s.command({ type: 'incident', kind: 'jam', station: 'EM41' });
+    const { moverId } = list(s)[0];
+    s.advance(30);
+    expect(list(s)).toHaveLength(1);
+    s.command({ type: 'check', station: 'EM41' });
+    expect(until(s, () => list(s).length === 0, 120)).toBe(true);
+    s.command({ type: 'reset' });
+    s.command({ type: 'start' });
+    s.advance(5);
+    s.drainEvents();
+    s.drainIncidents();
+    // The same mover twice, the second time right after it was freed.
+    const again = () => {
+      const p = s.state.plant;
+      const inc = { ...structuredClone(jam), id: p.incidents.nextId++ };
+      p.incidents.list.push(inc);
+    };
+    const jam = { id: 0, kind: 'jam' as const, t: 0, station: 'EM41', k: 1, growth: 0, breaks: 1, work: 5, moverId, still: 0, angle: 0.05 };
+    again();
+    expect(until(s, () => list(s).length === 0, 120, 0.001)).toBe(true);
+    again();
+    expect(until(s, () => list(s).length === 0, 120)).toBe(true);
+    s.advance(1);
+    expect(codes(s.drainEvents())).toEqual(['moverJam', 'moverJamCleared', 'moverJam', 'moverJamCleared']);
+    expect(s.drainIncidents().map((c) => c.event)).toEqual(['stop', 'end', 'stop', 'end']);
+  });
+
+  test('nothing breaks down behind an open door, or while someone has their hands on it', () => {
+    const s = sim();
+    s.command({ type: 'incident', kind: 'labelWeb', station: 'EM40', seconds: 60 });
+    const inc = list(s)[0];
+    s.state.people.list = [];
+    expect(until(s, () => s.state.plant.dial.phase === 'index', 60, 0.01)).toBe(true);
+    s.state.plant.guards[4].k = 1;
+    inc.k = 0.99;
+    inc.breaks = 0.8;
+    // (The guards are the operators' to move: with none, the door would shut.)
+    for (let i = 0; i < 300; i++) {
+      s.state.plant.guards[4].k = 1;
+      s.advance(0.01);
+    }
+    expect(inc.stop).toBeUndefined();
+    s.advance(30);
+    expect(inc.stop).toBe('dialJam');
   });
 
   test('nothing develops while the belt stands still', () => {

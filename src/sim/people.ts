@@ -14,8 +14,9 @@
 import type { LineConfig } from './config';
 import { AIRLOCK, BENCH_PLACES, CART, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
 import { GUARD_DOORS, type Leaf, standAt, zones } from './guards';
-import { accessTo, doorAt, incidentCall, movingAt, noticeAt } from './incidents';
+import { doorAt, incidentCall, movingAt, noticeAt } from './incidents';
 import { type RngState, random, uniform } from './rng';
+import { trackLength } from './track';
 import { type AlarmId, type PlantState, SHIFTS, type Shift, type SimState } from './types';
 
 type Range = [number, number];
@@ -234,11 +235,20 @@ export function calls(p: PlantState, cfg: LineConfig): Call[] {
     }),
   );
   for (const f of p.feeders) if (f.jam > 0) add(f.id, z.feeders[f.id]);
-  for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) add(id, id === 'belt' ? doorAt(cfg, p.splice) : z.alarms[id]);
+  /** Where the belt will have run on to when it is stopped now. */
+  const L = trackLength(cfg.track);
+  const stopsAt = (s: number) => (s + p.beltSpeed ** 2 / (2 * cfg.belt.accel)) % L;
+  for (const id of Object.keys(p.alarms) as AlarmId[]) {
+    if (p.alarms[id] === 0) continue;
+    if (id !== 'belt') add(id, z.alarms[id]);
+    // They see where the splice is once the belt has come to rest.
+    else if (p.beltSpeed === 0) add(id, doorAt(cfg, p.splice));
+  }
   for (const x of p.incidents.list) {
     if (!x.seen || x.stop) continue;
-    const at = accessTo(p, cfg, x);
-    add(incidentCall(x), x.seen, x.kind === 'jam', x.kind === 'jam' || movingAt(p, x) === null ? undefined : at.door === x.seen.door && at.leaf === x.seen.leaf);
+    const s = movingAt(p, x);
+    const here = (at: { door: number; leaf: Leaf }) => at.door === x.seen!.door && at.leaf === x.seen!.leaf;
+    add(incidentCall(x), x.seen, x.kind === 'jam', x.kind === 'jam' || s === null ? undefined : here(doorAt(cfg, s)) && here(doorAt(cfg, stopsAt(s))));
   }
   for (const c of p.checks) add(`check-${c.door}`, c, false);
   if (p.trayLine.waiting >= cfg.trays.callAt) add('trays', z.collect, false);
@@ -515,6 +525,15 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
   /** Someone (else) is at that door: they take it next, or are about to leave. */
   const claimed = (c: Call, by?: Person) => s.list.some((p) => p !== by && p.goal.type === 'call' && p.goal.door === c.door && !canTurn(p, c));
 
+  /** Whoever waits at that door for something that can wait makes room for who comes to the stop. */
+  const makeRoom = (c: Call, by: Person) => {
+    for (const q of s.list) {
+      if (q === by || q.goal.type !== 'call' || q.goal.door !== c.door || !canTurn(q, c)) continue;
+      if (q.duty === 'on') rest(s, q);
+      else send(q, { type: 'handover', spot: freeSpot(s) });
+    }
+  };
+
   let gone = 0;
   for (const p of s.list) {
     if (p.goal.type === 'cart') {
@@ -539,11 +558,13 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
       const mine = p.duty === 'leaving' ? [] : waiting().filter((w) => !claimed(w.call, p));
       const next = (mine.find((w) => w.late) ?? mine.find((w) => w.call.door === goal.door))?.call;
       if (next && next.door === goal.door && next.leaf === goal.leaf && next.comesBy === undefined) {
+        makeRoom(next, p);
         p.goal = { type: 'call', ...next };
         continue;
       }
       if (plant.guards[goal.door].k > 0) continue;
       if (next) {
+        makeRoom(next, p);
         send(p, { type: 'call', ...next });
         // The other half of the same door is a side step away.
         if (next.door === goal.door) p.path = [{ x: next.x, y: next.y }];
@@ -577,6 +598,7 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
     });
     if (!free.length) break;
     const p = free.map((q) => ({ q, t: arrival(q, call) })).reduce((a, b) => (b.t < a.t ? b : a)).q;
+    makeRoom(call, p);
     const busy = p.sit > 0 ? p.computer : p.goal.type === 'bench' && there(p);
     send(p, { type: 'call', ...call }, busy ? uniform(s.rng, ...STYLE[p.shift].react) : p.sit > 0 ? uniform(s.rng, ...NOTICE) : 0);
   }

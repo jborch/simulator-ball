@@ -5,7 +5,7 @@
 // alarm as a station event when it comes and goes.
 import type { LineConfig } from './config';
 import { repairTime } from './devices';
-import { JAM_NOTICED, accessTo } from './incidents';
+import { JAM_NOTICED, accessTo, jamReported } from './incidents';
 import { carrierId, emit, now, processId, subProcessId, trayProcessId } from './machine';
 import type { RngState } from './rng';
 import type { AlarmId, PlantState, SimState, StationCode } from './types';
@@ -49,13 +49,14 @@ export function scanAlarms(s: SimState, cfg: LineConfig): void {
   }
   // A mover that stands still although the belt runs and the way is clear is stuck: an operator is called.
   for (const x of plant.incidents.list) {
-    if (x.kind !== 'jam' || x.seen || x.still! < JAM_NOTICED) continue;
-    x.seen = { ...accessTo(plant, cfg, x), waited: 0 };
+    if (x.kind !== 'jam' || x.still! < JAM_NOTICED || plc.stuck.some((y) => y.incident === x.id)) continue;
+    x.seen ??= { ...accessTo(plant, cfg, x), waited: 0 };
+    jamReported(plant, x);
     const process = processId(cfg, cfg.stations[plant.gateOrder[plant.movers[x.moverId! - 1].nextGate]]);
-    plc.stuck.push({ moverId: x.moverId!, process });
+    plc.stuck.push({ incident: x.id, moverId: x.moverId!, process });
     emit(s, { kind: 'station', process, code: 'moverJam', message: 'Mover stuck: operator called', carrier: carrierId(x.moverId!), logged: now(s) });
   }
-  for (const j of plc.stuck.filter((y) => !plant.incidents.list.some((x) => x.kind === 'jam' && x.moverId === y.moverId))) {
+  for (const j of plc.stuck.filter((y) => !plant.incidents.list.some((x) => x.id === y.incident))) {
     plc.stuck.splice(plc.stuck.indexOf(j), 1);
     emit(s, { kind: 'station', process: j.process, code: 'moverJamCleared', message: 'Stuck mover cleared', carrier: carrierId(j.moverId), logged: now(s) });
   }

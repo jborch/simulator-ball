@@ -1070,7 +1070,8 @@ export class TrayView {
       return l;
     };
     this.current = make();
-    this.line = [make(), make(), make()];
+    // As many as fit between the packing position and the end, when the stack there is full.
+    this.line = Array.from({ length: Math.floor((tl.end - t.a) / tl.pitch) + 1 }, make);
 
     // Destacker: four angle guides round a stack of empty trays above the conveyor, upstream of
     // the packing position, on a frame with the separating cylinders that let one tray down.

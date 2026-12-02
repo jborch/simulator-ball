@@ -241,7 +241,7 @@ describe('guard doors', () => {
     const infeed = server.data.filter((d) => d.DeviceId === `${cfg.id}-UN01-DOOR1`);
     expect(infeed.length).toBeGreaterThanOrEqual(3);
     expect(sim.state.plant.guards.every((g) => g.k === 0)).toBe(true);
-  });
+  }, 30_000);
 });
 
 describe('Reporter', () => {

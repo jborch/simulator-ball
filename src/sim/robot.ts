@@ -8,7 +8,7 @@ import type { LineConfig, RobotDef, StationDef } from './config';
 import { repairTime } from './devices';
 import { dialPick, takeFromDial } from './dial';
 import { colletAtPick } from './cartridges';
-import { runsInto, wear } from './incidents';
+import { isEmpty, runsInto, wear } from './incidents';
 import { seatedTip, trayPocket } from './layout';
 import { type RngState, random } from './rng';
 import type { Distribution, Feeder, PlaceOp, PlantState, Robot, RobotJob, RobotStep } from './types';
@@ -240,7 +240,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
 
   // Coming down on a mover with something out of place on it, it may run into that.
   if (!robot.stepStarted && (step.k === 'press' || (step.k === 'z' && step.to === 'mover'))) {
-    const repair = runsInto(p, cfg, rdef.id, rdef.step, robot.moverId);
+    const repair = runsInto(p, cfg, rdef.id, rdef.step, robot.moverId, robot.job === 'pickMover');
     if (repair > 0) {
       robot.fault = repair;
       robot.faultKind = rdef.step === 'springBase' ? 'overload' : 'axis';
@@ -311,7 +311,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       if (!finished) break;
       if (step.from === 'mover') {
         const m = moverById(p, robot.moverId);
-        robot.holding = m.load ? { kind: 'pen', load: m.load } : null;
+        robot.holding = m.load && !isEmpty(p, m.id) ? { kind: 'pen', load: m.load } : null;
         m.load = null;
       } else if (rdef.source === 'collet') {
         // The cartridge comes out of its collet; the empty collet goes back round to be refilled.
