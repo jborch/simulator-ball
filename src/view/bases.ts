@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
-import { cells } from './cells';
+import { cells } from '../sim/cells';
 import { BELT_Y, M, TABLE, mat } from './build';
 import { batch, block, finish, gland, hardware, hose, plate, profile, round, warning } from './hardware';
 import { applyContactMap } from './occlusion';

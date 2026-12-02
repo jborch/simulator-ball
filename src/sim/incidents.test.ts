@@ -90,7 +90,7 @@ describe('visible incidents', { timeout: 30_000 }, () => {
   test('scene commands change the lighting and seed without an event', () => {
     const s = sim();
     expect(s.command({ type: 'scene', lighting: 'night', seed: 42 })).toBe(true);
-    expect(s.frame().scene).toEqual({ seed: 42, lighting: 'night' });
+    expect(s.frame().scene).toMatchObject({ seed: 42, lighting: 'night' });
     expect(s.drainEvents()).toEqual([]);
   });
 
@@ -100,6 +100,8 @@ describe('visible incidents', { timeout: 30_000 }, () => {
     expect(cmd({ type: 'incident', kind: 'fire' })).toBeNull();
     expect(cmd({ type: 'scene', lighting: 'disco' })).toBeNull();
     expect(cmd({ type: 'scene', seed: -1 })).toBeNull();
+    expect(cmd({ type: 'scene', shift: 'weekend' })).toBeNull();
+    expect(cmd({ type: 'scene', shift: 'clock', lighting: 'shift' })).not.toBeNull();
     expect(cmd({ type: 'scene', lighting: 'dim', seed: 7 })).not.toBeNull();
   });
 });

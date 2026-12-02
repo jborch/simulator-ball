@@ -77,6 +77,17 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   return {
     t: plant.t,
     scene: { ...s.scene },
+    people: s.people.list.map((p) => ({
+      id: p.id,
+      x: r3(p.x),
+      y: r3(p.y),
+      heading: r3(p.heading),
+      v: r3(p.v),
+      walked: r3(p.walked),
+      sit: r3(p.sit),
+      reading: p.working || p.sit > 0.5,
+    })),
+    door: r3(s.people.door),
     incidents: plant.incidents.list.map(({ t: _t, left: _left, ...rest }) => ({
       ...rest,
       ...(rest.s !== undefined ? { s: mm(rest.s) } : {}),

@@ -5,7 +5,8 @@ import type { ConnectionState } from '../sim/client';
 import { describeCatchAi } from './catchaiStatus';
 import type { Command, Frame } from '../sim/protocol';
 import { INCIDENT_KINDS, INCIDENT_TEXT, type IncidentKind } from '../sim/incidents';
-import { LIGHTINGS, type Lighting, type SimEvent } from '../sim/types';
+import { SHIFT } from '../sim/people';
+import { LIGHTINGS, type SceneState, SHIFTS, type SimEvent } from '../sim/types';
 import { CAMERAS } from './cameras';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
@@ -88,8 +89,13 @@ export class Hud {
       const station = $<HTMLSelectElement>('#incident-cam').value;
       this.send({ type: 'incident', kind: $<HTMLSelectElement>('#incident-kind').value as IncidentKind, ...(station ? { station } : {}) });
     });
-    $('#scene-lighting').innerHTML = LIGHTINGS.map((l) => `<option value="${l}">${l[0].toUpperCase()}${l.slice(1)}</option>`).join('');
-    $<HTMLSelectElement>('#scene-lighting').addEventListener('change', (e) => this.send({ type: 'scene', lighting: (e.target as HTMLSelectElement).value as Lighting }));
+    const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
+    const hour = (h: number) => `${h}`.padStart(2, '0');
+    $('#scene-shift').innerHTML =
+      '<option value="clock">By the clock</option>' + SHIFTS.map((x) => `<option value="${x}">${cap(x)} shift (${hour(SHIFT[x].from)}–${hour(SHIFT[x].to)})</option>`).join('');
+    $<HTMLSelectElement>('#scene-shift').addEventListener('change', (e) => this.send({ type: 'scene', shift: (e.target as HTMLSelectElement).value as SceneState['shiftMode'] }));
+    $('#scene-lighting').innerHTML = '<option value="shift">Light by shift</option>' + LIGHTINGS.map((l) => `<option value="${l}">${cap(l)} light</option>`).join('');
+    $<HTMLSelectElement>('#scene-lighting').addEventListener('change', (e) => this.send({ type: 'scene', lighting: (e.target as HTMLSelectElement).value as SceneState['lightingMode'] }));
     $('#scene-seed').addEventListener('click', () => this.send({ type: 'scene', seed: Math.floor(Math.random() * 0xffffffff) }));
     const speed = $<HTMLInputElement>('#speed');
     speed.addEventListener('pointerdown', () => (this.speedDragging = true));
@@ -178,7 +184,11 @@ export class Hud {
 
   update(f: Frame): void {
     const lighting = $<HTMLSelectElement>('#scene-lighting');
-    if (document.activeElement !== lighting) lighting.value = f.scene.lighting;
+    if (document.activeElement !== lighting) lighting.value = f.scene.lightingMode;
+    const shift = $<HTMLSelectElement>('#scene-shift');
+    if (document.activeElement !== shift) shift.value = f.scene.shiftMode;
+    const n = f.people.length;
+    $('#shift-info').textContent = `${f.scene.shift[0].toUpperCase()}${f.scene.shift.slice(1)} shift · ${n} ${n === 1 ? 'person' : 'people'} in the hall`;
     const active = f.incidents.length ? ` · ${f.incidents.length} incident${f.incidents.length > 1 ? 's' : ''} on` : '';
     $('#scene-info').textContent = `seed ${f.scene.seed}${active}`;
     const machine = $('#machine');

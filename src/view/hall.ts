@@ -1,11 +1,13 @@
 // A panel-built production room with flush observation glazing onto a second
 // service gallery. The shell cuts away as the operator orbits outside it.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { applyContactMap } from './occlusion';
 import { backdrop } from './contact';
 import { mat } from './build';
 import { clearMaterial } from './clear';
 import { batch, block, plate, round } from './hardware';
+import { CHAIRS, DOOR, SIT } from '../sim/floor';
 
 function canvasMap(size: number, paint: (ctx: CanvasRenderingContext2D) => void): THREE.Texture {
   // No DOM in unit tests, which only need the geometry: an empty texture there.
@@ -121,6 +123,10 @@ const brassHead = hall(0xb79a5a, { roughness: 0.3, metalness: 1 });
 const conduit = hall(0x8e9493, { roughness: 0.5, metalness: 0 });
 const outletFace = hall(0x4d5a8a, { roughness: 0.5, metalness: 0 });
 
+const lobbyWall = hall(0xb9bdb8, { roughness: 0.5, metalness: 0 });
+const vinyl = hall(0x2c4a63, { roughness: 0.52, metalness: 0 });
+const stainlessTop = hall(0xbcc2c4, { roughness: 0.3, metalness: 0.9 });
+
 /** Wall clock: white dial, black hands and ticks, aluminium bezel. Faces +z. */
 function clock(g: THREE.Group, x: number, y: number, z: number): void {
   const face = canvasMap(256, (c) => {
@@ -226,6 +232,8 @@ function exitSign(g: THREE.Group, x: number, y: number, z: number, show: boolean
 function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group {
   const g = new THREE.Group();
   const longWall = bayName.startsWith('AIRLOCK');
+  // The bay with the door people use (class Airlock): an opening instead of a door that is only drawn.
+  const doorway = bayName === 'AIRLOCK 02' ? 0 : -1;
   const n = Math.round(length / 2);
   const pitch = length / n;
   for (let i = 0; i < n; i++) {
@@ -299,8 +307,18 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
       }
       block(g, x, 2.82, -1.19, 1.32, 0.065, 0.11, beacon);
     } else {
-      block(g, x, 2.25, 0, pitch - 0.012, 4.5, 0.12, wall);
-      block(g, x, 0.48, 0.063, pitch - 0.012, 0.96, 0.014, sill);
+      if (i === doorway) {
+        const pier = (pitch - 0.012 - DOOR.width) / 2;
+        for (const s of [-1, 1]) {
+          const px = x + s * (DOOR.width / 2 + pier / 2);
+          block(g, px, 2.25, 0, pier, 4.5, 0.12, wall);
+          block(g, px, 0.48, 0.063, pier, 0.96, 0.014, sill);
+        }
+        block(g, x, (4.5 + DOOR.height) / 2, 0, DOOR.width, 4.5 - DOOR.height, 0.12, wall);
+      } else {
+        block(g, x, 2.25, 0, pitch - 0.012, 4.5, 0.12, wall);
+        block(g, x, 0.48, 0.063, pitch - 0.012, 0.96, 0.014, sill);
+      }
       if (i % 3 !== 0) {
         // Text signs only on the end walls: the station cameras look at the long walls past
         // their own posts, where a sign would show in pieces. The long walls get a clock.
@@ -314,8 +332,11 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
         for (let j = 0; j < 12; j++) block(g, x, 2.68 + j * 0.039, 0.1, 1.1, 0.012, 0.03, dark);
       }
       if (i % 3 === 0) {
-        block(g, x, 1.13, 0.084, 1.32, 2.26, 0.075, dark);
-        for (const sign of [-1, 1]) {
+        if (i === doorway) {
+          for (const s of [-1, 1]) block(g, x + s * (DOOR.width / 2 + 0.018), 1.13, 0.03, 0.036, 2.26, 0.19, dark);
+          block(g, x, DOOR.height + 0.02, 0.03, DOOR.width + 0.072, 0.04, 0.19, dark);
+        } else block(g, x, 1.13, 0.084, 1.32, 2.26, 0.075, dark);
+        for (const sign of i === doorway ? [] : [-1, 1]) {
           const dx = x + sign * 0.319;
           block(g, dx, 1.113, 0.13, 0.627, 2.214, 0.038, door);
           block(g, dx, 1.54, 0.15, 0.432, 0.585, 0.012, dark);
@@ -334,8 +355,17 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
         plate(g, x - 0.81, 0.67, 0.25, 0.091, 0.108, 'CO₂', 'FIRE');
       }
     }
-    block(g, x, 0.14, 0.066, pitch, 0.24, 0.035, trim);
-    block(g, x, 0.76, 0.086, pitch, 0.092, 0.052, dark);
+    if (i === doorway) {
+      const pier = (pitch - DOOR.width) / 2 - 0.036;
+      for (const s of [-1, 1]) {
+        const px = x + s * (pitch - pier) / 2;
+        block(g, px, 0.14, 0.066, pier, 0.24, 0.035, trim);
+        block(g, px, 0.76, 0.086, pier, 0.092, 0.052, dark);
+      }
+    } else {
+      block(g, x, 0.14, 0.066, pitch, 0.24, 0.035, trim);
+      block(g, x, 0.76, 0.086, pitch, 0.092, 0.052, dark);
+    }
     if (i % 3 === 1) {
       block(g, x - 0.7, 2.23, 0.1, 0.13, 4.46, 0.18, trim);
       plate(g, x - 0.71, 1.79, 0.198, 0.115, 0.045, 'B' + (i + 1), 'COLUMN');
@@ -378,7 +408,10 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
     block(g, x, 1.18, 0.116, 0.07, 0.07, 0.003, outletFace);
   }
   block(g, 0, 2.2, -2.15, length + 4, 4.5, 0.12, galleryWall);
-  block(g, 0, 0.035, -1.12, length + 4, 0.06, 2.25, galleryFloor);
+  // The gallery's raised floor, left out where the airlock stands.
+  const [x0, x1] = [-length / 2 - 2, length / 2 + 2];
+  const gap = doorway < 0 ? [x0, x0] : [DOOR.x - DOOR.halfWidth - 0.05, DOOR.x + DOOR.halfWidth + 0.05];
+  for (const [from, to] of [[x0, gap[0]], [gap[1], x1]]) if (to > from) block(g, (from + to) / 2, 0.035, -1.12, to - from, 0.06, 2.25, galleryFloor);
   block(g, 0, 3.18, -1.12, length + 4, 0.09, 2.25, galleryWall);
   batch(g);
   for (const o of g.children) o.castShadow = false;
@@ -386,10 +419,112 @@ function wallRun(length: number, gallery: boolean, bayName: string): THREE.Group
 }
 const matGlass = hall(0x3f5357, { metalness: 0.2, roughness: 0.08 });
 
+/**
+ * The door the operators come and go by, and the small lobby behind it. Its two leaves open into the
+ * lobby, which hides anyone in it once they are shut. It stays when the wall is cut away, so that
+ * also holds from outside the hall.
+ */
+class Airlock {
+  readonly group = new THREE.Group();
+  private readonly leaves: { pivot: THREE.Group; sign: number }[] = [];
+
+  constructor() {
+    const g = this.group;
+    g.position.set(DOOR.x, 0, -DOOR.wall);
+    const lobby = new THREE.Group();
+    const back = -0.06 - DOOR.depth;
+    const mid = (back - 0.06) / 2;
+    const w = DOOR.halfWidth;
+    for (const s of [-1, 1]) {
+      block(lobby, s * (w + 0.01), 1.2, mid, 0.02, 2.4, DOOR.depth, lobbyWall);
+      // Outside it is as dim as the gallery it stands in (the infeed camera sees it through the glass).
+      block(lobby, s * (w + 0.03), 1.22, mid, 0.02, 2.44, DOOR.depth, galleryWall);
+      block(lobby, s * (w - 0.006), 0.1, mid, 0.012, 0.2, DOOR.depth, trim);
+    }
+    block(lobby, 0, 1.2, back - 0.01, 2 * w, 2.4, 0.02, lobbyWall);
+    block(lobby, 0, 1.22, back - 0.03, 2 * w + 0.08, 2.44, 0.02, galleryWall);
+    block(lobby, 0, 2.41, mid, 2 * w, 0.02, DOOR.depth, lobbyWall);
+    block(lobby, 0, 2.43, mid, 2 * w + 0.04, 0.02, DOOR.depth, galleryWall);
+    // The inner door to the changing room, always shut, and a light over it.
+    block(lobby, 0, 1.06, back + 0.015, 1.0, 2.12, 0.03, dark);
+    block(lobby, 0, 1.05, back + 0.036, 0.92, 2.06, 0.02, door);
+    block(lobby, 0.36, 1.02, back + 0.06, 0.03, 0.2, 0.03, trim);
+    block(lobby, 0, 2.385, mid, 0.9, 0.03, 0.16, beacon);
+    batch(lobby);
+    for (const o of lobby.children) o.castShadow = false;
+    g.add(lobby);
+
+    const leafW = DOOR.width / 2 - 0.004;
+    for (const sign of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set((sign * DOOR.width) / 2, 0, 0.06);
+      const cx = (-sign * leafW) / 2;
+      block(pivot, cx, DOOR.height / 2 + 0.002, 0, leafW, DOOR.height - 0.012, 0.038, door);
+      // Dark glass, a pull handle and a kick plate, on both faces.
+      for (const f of [-1, 1]) {
+        block(pivot, cx, 1.54, f * 0.02, 0.432, 0.585, 0.012, dark);
+        block(pivot, cx, 1.54, f * 0.027, 0.393, 0.547, 0.008, matGlass);
+        block(pivot, cx, 0.97, f * 0.036, 0.35, 0.024, 0.028, trim);
+        block(pivot, cx, 0.21, f * 0.022, leafW - 0.012, 0.32, 0.006, trim);
+      }
+      batch(pivot);
+      for (const o of pivot.children) o.castShadow = false;
+      g.add(pivot);
+      this.leaves.push({ pivot, sign });
+    }
+  }
+
+  /** 0 shut, 1 open. */
+  open(k: number): void {
+    const a = (k * k * (3 - 2 * k) * Math.PI) / 2;
+    for (const { pivot, sign } of this.leaves) pivot.rotation.y = -sign * a;
+  }
+}
+
+/** The operators' chairs, and a small table with the shift log between two of them. */
+function seating(scene: THREE.Scene): void {
+  const g = new THREE.Group();
+  const seatTop = 0.8 - SIT.drop - 0.005;
+  for (const c of CHAIRS) {
+    const chair = new THREE.Group();
+    chair.position.set(c.x, 0, -c.y);
+    // Built facing +x, like the people sitting on them.
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.07, 0.47, 4, 0.03), vinyl);
+    seat.position.set(0.04, seatTop - 0.035, 0);
+    const rest = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.42, 0.42, 4, 0.024), vinyl);
+    rest.position.set(-0.2, seatTop + 0.33, 0);
+    rest.rotation.z = 0.12;
+    for (const m of [seat, rest]) m.castShadow = m.receiveShadow = true;
+    chair.add(seat, rest);
+    block(chair, -0.2, seatTop + 0.06, 0, 0.02, 0.36, 0.06, trim).rotation.z = 0.08;
+    block(chair, -0.06, seatTop - 0.085, 0, 0.3, 0.03, 0.2, dark);
+    round(chair, 0, 0.24, 0, 0.026, seatTop - 0.28, trim, 16);
+    round(chair, 0, 0.1, 0, 0.04, 0.06, dark, 16);
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + 0.3;
+      const spoke = block(chair, Math.cos(a) * 0.14, 0.085, -Math.sin(a) * 0.14, 0.28, 0.026, 0.04, trim);
+      spoke.rotation.y = a;
+      const castor = round(chair, Math.cos(a) * 0.27, 0.03, -Math.sin(a) * 0.27, 0.029, 0.034, dark, 16);
+      castor.rotation.set(Math.PI / 2, 0, a);
+    }
+    g.add(chair);
+    contactPatch(chair, 0, 0.003, 0, 0.95, 0.95);
+  }
+  const t = { x: CHAIRS[0].x - 0.05, z: -(CHAIRS[0].y + CHAIRS[1].y) / 2 };
+  round(g, t.x, 0.5, t.z, 0.17, 0.018, stainlessTop, 32);
+  round(g, t.x, 0.25, t.z, 0.018, 0.48, trim, 16);
+  round(g, t.x, 0.008, t.z, 0.13, 0.016, trim, 32);
+  block(g, t.x, 0.522, t.z, 0.17, 0.024, 0.12, safetyRed);
+  scene.add(g);
+}
+
 export class Hall {
+  private readonly airlock = new Airlock();
   private readonly cuts: { g: THREE.Group; normal: THREE.Vector3; limit: number }[] = [];
   constructor(scene: THREE.Scene) {
     scene.add(floor());
+    scene.add(this.airlock.group);
+    seating(scene);
     const marks = new THREE.Group();
     const yellow = mat(0xc7ab59, { roughness: 0.64 });
     for (const z of [-2.03, 2.03]) block(marks, 0, 0.001, z, 7.34, 0.001, 0.048, yellow);
@@ -462,6 +597,11 @@ export class Hall {
     for (const o of roof.children) o.castShadow = false;
     scene.add(roof);
     this.cuts.push({ g: roof, normal: new THREE.Vector3(0, 1, 0), limit: 3.84 });
+  }
+
+  /** Opens the airlock door: 0 shut, 1 open. */
+  door(k: number): void {
+    this.airlock.open(k);
   }
 
   cutaway(position: THREE.Vector3): void {

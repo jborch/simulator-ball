@@ -1,4 +1,5 @@
 import type { IncidentState } from './incidents';
+import type { PeopleState } from './people';
 // Simulation state. Everything here is plain, JSON-serializable data so it can be
 // snapshotted and sent to other browsers (no classes, Maps, Sets or functions).
 import type { MoverProfile, PartType, QualityKey, Step } from './config';
@@ -572,19 +573,31 @@ export interface MesState {
 export type Lighting = 'day' | 'evening' | 'night' | 'dim';
 export const LIGHTINGS: Lighting[] = ['day', 'evening', 'night', 'dim'];
 
+/** Working shifts (hours and crews in people.ts). */
+export type Shift = 'day' | 'evening' | 'night';
+export const SHIFTS: Shift[] = ['day', 'evening', 'night'];
+
 /**
- * How the surroundings look, as opposed to how the line runs: lighting, how the cameras happen to
- * be mounted, the movers' wear, people walking past. Every camera derives its share from the seed,
+ * How the surroundings look, as opposed to how the line runs: the shift and its lighting, how the
+ * cameras happen to be mounted, the movers' wear. Every camera derives its share from the seed,
  * so they all agree; a new seed is a new "installation".
  */
 export interface SceneState {
   seed: number;
+  /** The lighting now, and whether it follows the shift or is fixed. */
   lighting: Lighting;
+  lightingMode: Lighting | 'shift';
+  /** The shift at work now, and whether it goes by the clock or is fixed. */
+  shift: Shift;
+  shiftMode: Shift | 'clock';
+  /** The hall's local time, minutes ahead of UTC (the host keeps it up to date). */
+  utcOffsetMin: number;
 }
 
 export interface SimState {
   epochMs: number;
   scene: SceneState;
+  people: PeopleState;
   rng: RngState;
   plant: PlantState;
   plc: PlcState;

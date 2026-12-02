@@ -4,7 +4,9 @@ import { FrameBuffer } from './interp';
 
 const frame = (t: number, s: number): Frame => ({
   t,
-  scene: { seed: 1, lighting: 'day' },
+  scene: { seed: 1, lighting: 'day', lightingMode: 'day', shift: 'day', shiftMode: 'day', utcOffsetMin: 0 },
+  people: [],
+  door: 0,
   incidents: [],
   epochMs: 0,
   machine: 'Execute',

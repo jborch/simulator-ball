@@ -318,11 +318,19 @@ button.danger:not(:disabled) {
   margin-top: 6px;
 }
 
+#shift {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+#shift .muted,
 #vision .muted {
   color: var(--muted);
   font-size: 11px;
 }
 
+#shift select,
 #faults select,
 #vision select {
   flex: 1;

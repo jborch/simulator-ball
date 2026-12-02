@@ -7,12 +7,15 @@ import { catalogue } from '../catchai/catalogue';
 import type { CameraObject, Command, ToClient } from '../sim/protocol';
 import { Simulation } from '../sim/simulation';
 import { type Incident, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
-import type { Lighting, SimEvent } from '../sim/types';
+import type { SceneState, SimEvent } from '../sim/types';
 
 export interface HostOptions {
   seed?: number;
-  /** Scene seed and lighting (SCENE_SEED, SCENE_LIGHTING). Default: a new seed every run, daylight. */
-  scene?: { seed?: number; lighting?: Lighting };
+  /**
+   * Scene seed, shift and lighting (SCENE_SEED, SCENE_SHIFT, SCENE_LIGHTING). Default: a new seed
+   * every run, the shift by the server's clock, and lighting that follows the shift.
+   */
+  scene?: { seed?: number; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode'] };
   /** Called when a visible incident starts or ends: the ground truth for vision tests. */
   onIncident?: (record: IncidentRecord) => void;
   /** `noAuth`: the CATCH.AI server has authentication off, so no API key is needed. */
@@ -66,13 +69,22 @@ export class LineHost {
   private loggedProblem: string | null = null;
   /** Visible incidents in progress, to log when they start and end. */
   private incidents = new Map<number, Incident>();
+  /** The shift last logged. */
+  private shift: SceneState['shift'] | null = null;
 
   constructor(private readonly options: HostOptions = {}) {
     const sceneSeed = options.scene?.seed ?? Math.floor(Math.random() * 0xffffffff);
-    this.sim = new Simulation({ seed: options.seed ?? Date.now() & 0x7fffffff, epochMs: Date.now(), sceneSeed, lighting: options.scene?.lighting });
+    this.sim = new Simulation({
+      seed: options.seed ?? Date.now() & 0x7fffffff,
+      epochMs: Date.now(),
+      sceneSeed,
+      shift: options.scene?.shift,
+      lighting: options.scene?.lighting ?? 'shift',
+      utcOffsetMin: -new Date().getTimezoneOffset(),
+    });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
-    this.log(`scene: seed ${this.sim.state.scene.seed}, ${this.sim.state.scene.lighting} lighting`);
+    this.logScene();
     this.sim.command({ type: 'start' }, 'system');
     if (options.catchai?.enabled) this.setReporting(true);
   }
@@ -83,6 +95,8 @@ export class LineHost {
     this.timers.push(
       setInterval(() => this.step(performance.now()), this.opts.stepMs),
       setInterval(() => {
+        // Summer time starts and ends while the server runs.
+        this.sim.state.scene.utcOffsetMin = -new Date().getTimezoneOffset();
         void this.reporter?.tick();
         const status = this.reportingStatus();
         this.logProblem(status);
@@ -102,6 +116,7 @@ export class LineHost {
     this.sim.advance(Math.min((now - this.last) / 1000, MAX_CATCH_UP_S));
     this.last = now;
     this.trackIncidents();
+    if (this.sim.state.scene.shift !== this.shift) this.logScene();
     const events = this.sim.drainEvents();
     if (events.length > 0) {
       this.reporter?.push(events);
@@ -136,14 +151,20 @@ export class LineHost {
 
   command(command: Command, origin: string): void {
     const accepted = this.sim.command(command, origin);
-    if (command.type === 'scene' && accepted) {
-      const sc = this.sim.state.scene;
-      this.log(`scene: seed ${sc.seed}, ${sc.lighting} lighting (from ${origin})`);
-    }
+    if (command.type === 'scene' && accepted) this.logScene(origin);
     if (command.type === 'incident') {
       if (accepted) this.trackIncidents();
       else this.log(`incident ${command.kind}${command.station ? ` near ${command.station}` : ''} from ${origin}: nothing suitable there now`);
     }
+  }
+
+  /** Logs the surroundings, which change what the cameras see: at the start, on a command, and at each change of shift. */
+  private logScene(origin?: string): void {
+    const sc = this.sim.state.scene;
+    this.shift = sc.shift;
+    const lighting = sc.lightingMode === 'shift' ? 'lighting by shift' : `${sc.lightingMode} lighting`;
+    const shift = sc.shiftMode === 'clock' ? `${sc.shift} shift (by the clock)` : `${sc.shiftMode} shift`;
+    this.log(`scene: seed ${sc.seed}, ${shift}, ${lighting}${origin ? ` (from ${origin})` : ''}`);
   }
 
   /** Logs visible incidents that started or ended since the last call. */

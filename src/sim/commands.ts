@@ -5,6 +5,7 @@ import { raise } from './alarms';
 import { repairTime } from './devices';
 import { injectIncident } from './incidents';
 import { emit, now, setMachine, startBatch } from './machine';
+import { updateScene } from './people';
 import type { Command } from './protocol';
 import type { MachineState, SimState } from './types';
 
@@ -95,7 +96,9 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
         accepted = injectIncident(s.plant, cfg, cmd.kind, cmd.station) !== null;
         break;
       case 'scene':
-        if (cmd.lighting) s.scene.lighting = cmd.lighting;
+        if (cmd.shift) s.scene.shiftMode = cmd.shift;
+        if (cmd.lighting) s.scene.lightingMode = cmd.lighting;
+        updateScene(s);
         if (cmd.seed !== undefined) s.scene.seed = cmd.seed >>> 0;
         break;
     }

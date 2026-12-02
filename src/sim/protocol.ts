@@ -3,7 +3,7 @@
 import type { ReporterStatus } from '../catchai/reporter';
 import type { PartType } from './config';
 import type { IncidentKind } from './incidents';
-import type { AlarmId, Batch, Lighting, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
+import type { AlarmId, Batch, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
 
 export type Command =
   | { type: 'start' }
@@ -24,8 +24,8 @@ export type Command =
    * it: it raises no alarm and isn't logged as an event.
    */
   | { type: 'incident'; kind: IncidentKind; station?: string }
-  /** Changes the surroundings: lighting, or a new scene seed (camera mounts, wear, people). */
-  | { type: 'scene'; lighting?: Lighting; seed?: number };
+  /** Changes the surroundings: the shift, the lighting, or a new scene seed (camera mounts, wear). */
+  | { type: 'scene'; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode']; seed?: number };
 
 export interface MoverFrame {
   id: number;
@@ -82,9 +82,27 @@ export interface IncidentFrame {
   angle: number;
 }
 
+/** An operator (see Person in people.ts): feet and heading in plan coordinates. */
+export interface PersonFrame {
+  id: number;
+  x: number;
+  y: number;
+  heading: number;
+  /** Speed, and distance walked so far (drives the steps). */
+  v: number;
+  walked: number;
+  /** 0 standing, 1 sitting. */
+  sit: number;
+  /** Holding the HMI up to read it. */
+  reading: boolean;
+}
+
 export interface Frame {
   t: number;
   scene: SceneState;
+  people: PersonFrame[];
+  /** The airlock door: 0 shut, 1 open. */
+  door: number;
   incidents: IncidentFrame[];
   epochMs: number;
   machine: MachineState;

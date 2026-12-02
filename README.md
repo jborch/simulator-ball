@@ -62,8 +62,9 @@ environment variables always take precedence over the files.
 | `RTSP_CHROME_ARGS` | – | Extra Chrome flags, space-separated (e.g. to choose the GPU backend) |
 | `RTSP_BITRATE_KBPS` | `1500` (`4000` with realism off) | H.264 bit rate per camera |
 | `CAMERA_REALISM` | on | `off` for clean rendered pictures. See [camera realism](#camera-realism-and-vision-tests) |
-| `SCENE_SEED` | new every run | Seed for how the cameras are mounted, the movers' wear and people walking past |
-| `SCENE_LIGHTING` | `day` | `day`, `evening`, `night` or `dim` |
+| `SCENE_SEED` | new every run | Seed for how the cameras are mounted, the movers' wear and what the operators do |
+| `SCENE_SHIFT` | `clock` | `clock` (the server's local time), `day`, `evening` or `night`. See [people and shifts](#people-and-shifts) |
+| `SCENE_LIGHTING` | `shift` | `shift` (follows the shift), `day`, `evening`, `night` or `dim`. Fix it (e.g. `day`) for vision runs that shouldn't see the light change at 06, 14 and 22 |
 | `INCIDENT_LOG` | – | Append every visible incident's start and end to this file (JSON lines): the ground truth for vision tests |
 | `MEDIAMTX_PATH` / `FFMPEG_PATH` | bundled | Use these binaries instead of the bundled ones |
 
@@ -193,12 +194,10 @@ To see the effect in a browser, add `fx=1`: `/?cam=infeed&fx=1`.
 **Variety between runs** (`src/view/scene.ts`) comes from the scene seed (`SCENE_SEED`, new every
 run unless set). Every camera derives its share from the seed, so they all agree:
 
-- **Lighting:** day, evening, night (ceiling lamps, now and then one out) or dim. Change it from
-  the panel or with `SCENE_LIGHTING`. The camera's gain only partly makes up for poor light, so
-  the picture gets darker and noisier.
+- **Lighting:** day, evening, night (ceiling lamps, now and then one out) or dim. It follows the
+  shift unless you fix it from the panel or with `SCENE_LIGHTING`. The camera's gain only partly
+  makes up for poor light, so the picture gets darker and noisier.
 - **Movers:** each one is a slightly different colour and finish, and some are worn.
-- **People:** someone walks along an aisle every minute or two. While a robot is down, an operator
-  stands at its station, partly blocking the view behind it.
 
 **Visible incidents** (`src/sim/incidents.ts`) are injected from the **Vision tests** panel, in
 view of a chosen camera:
@@ -223,7 +222,31 @@ file, to score a detector against:
 ```
 
 Over the WebSocket the commands are `{ "type": "incident", "kind": "jam", "station": "EM40" }`
-and `{ "type": "scene", "lighting": "night", "seed": 42 }`.
+and `{ "type": "scene", "shift": "night", "lighting": "day", "seed": 42 }`.
+
+## People and shifts
+
+The operators are part of the simulation (`src/sim/people.ts`), so every browser and camera sees
+the same person in the same place. Nobody appears or disappears in view: people come and go
+through the airlock door in the back left corner, and only when it is shut behind them.
+
+| Shift | Hours | Crew |
+| --- | --- | --- |
+| Day | 06–14 | 3 |
+| Evening | 14–22 | 3 |
+| Night | 22–06 | 2 |
+
+- **Waiting:** the operators sit on the chairs by the door. Every minute or two one of them walks
+  once round the line.
+- **Calls:** when a robot is down, a feeder jams or a sub-line raises an alarm, the nearest free
+  operator walks over, stands there until it is cleared (partly blocking the view behind) and
+  goes back to a chair.
+- **Handover:** the new crew comes in, the two shifts talk for a moment, and the old crew goes home.
+  Anyone still at a station finishes there first.
+
+Shifts go by the server's local time. Pick one under **Shift** in the panel (or with `SCENE_SHIFT`)
+to see a handover now or to stay on one shift. The people don't affect production: a fault takes
+its repair time whoever walks over, so the same seed gives the same output on every shift.
 
 ## How it fits together
 
@@ -292,6 +315,8 @@ backoff.
 | `plc.ts` | PLC scan: machine states, batch run-out, fault reporting, station state machines |
 | `commands.ts` | Operator commands and which machine states accept them |
 | `incidents.ts` | Visible incidents: loose pens, dropped parts, missing springs, tilted or lost pens, jams |
+| `people.ts` | The operators: shifts and handover, chairs, calls, rounds, the airlock door |
+| `floor.ts`, `cells.ts` | Floor plan: door, chairs, walkways and the way between places; the machine bases |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
 | `machine.ts` | Small shared helpers (events, machine state, batches, ids) |
 | `frame.ts` | State → `Frame` for rendering |
@@ -316,7 +341,9 @@ The browser uses only the config, geometry, protocol types and the command table
 | `cameramounts.ts` | The station cameras' mounts (camera, ball head, post, cable), each hidden from its own view |
 | `capture.ts` | Capture mode for the RTSP streams: fixed-rate rendering, optional timestamp, MediaRecorder |
 | `camerafx.ts` | Camera realism: mount offset and shake, lens, motion blur, flicker, gain and sensor noise |
-| `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear, people |
+| `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear |
+| `people.ts` | Draws the operators: walking, reading the HMI, sitting |
+| `hall.ts` | The hall: walls, floor, the airlock door and the chairs |
 | `incidents.ts` | Draws the visible incidents and how they change a mover |
 
 ### `src/catchai` (reporting, runs on the server)
