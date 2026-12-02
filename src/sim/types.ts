@@ -161,7 +161,7 @@ export interface Robot {
   result: CycleResult | null;
   /** Set when a pen has been let go over its bin or tray; the PLC acknowledges by clearing it. */
   dropped: boolean;
-  /** Seconds until an axis fault is repaired; 0 when healthy. The robot is frozen meanwhile. */
+  /** Seconds of work left to repair a fault; 0 when healthy. The robot is frozen meanwhile. */
   fault: number;
   /** What stopped it: an axis fault, or a press overload (EM14). */
   faultKind: 'axis' | 'overload';
@@ -363,8 +363,13 @@ export interface PlantState {
   orienter: Orienter;
   distribution: Distribution;
   dial: Dial;
-  /** Seconds until each sub-line alarm is cleared by the operator, 0 when clear. */
+  /** Seconds of work left for the operator to clear each sub-line alarm, 0 when clear. */
   alarms: Record<AlarmId, number>;
+  /**
+   * What the operators are working on right now: ids of robots, feeders and sub-line alarms
+   * (people.ts). A stop is only worked off while its id is here.
+   */
+  attended: string[];
   bins: Record<string, number>;
   feeders: Feeder[];
   cartridges: CartridgeCell;

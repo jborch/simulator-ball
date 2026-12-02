@@ -115,6 +115,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     orienter: { phase: plant.orienter.phase, progress: orienterProgress(cfg, plant.orienter) },
     dial: dialFrame(cfg, plant.dial),
     alarms: { ...plant.alarms },
+    attended: [...plant.attended],
     distribution: { items: plant.distribution.items.map((it) => mm(it.x)), cups: plant.distribution.cups.map((c) => (c.full ? 1 : c.filling > 0 ? 2 : 0)) },
     cartridges: cartridgeFrame(cfg, plant.cartridges),
     tray: {

@@ -62,7 +62,7 @@ export interface StationFrame {
   robots: RobotFrame[];
   /** The station's laser marker is firing. */
   laser: boolean;
-  /** Seconds until the last robot fault is repaired, or 0. */
+  /** Seconds of repair work left on the station's worst robot fault, or 0. */
   fault: number;
   scrap: number;
 }
@@ -119,8 +119,10 @@ export interface Frame {
    * and the label printed on it, 0..1 through an index turn, and which positions are working.
    */
   dial: { slots: number[]; labels: (string | null)[]; turn: number; roll: number; active: { load: boolean; label: boolean; inspect: boolean; eject: boolean } };
-  /** Seconds until each sub-line alarm (dial jam, label roll, orienter, destacker) is cleared, 0 when clear. */
+  /** Seconds of work left on each sub-line alarm (dial jam, label roll, orienter, destacker), 0 when clear. */
   alarms: Record<AlarmId, number>;
+  /** Robots, feeders and sub-line alarms (by id) an operator is working on; other stops wait for one. */
+  attended: string[];
   /** Spring base conveyor: part positions (loop coordinate) and each cup: 0 empty, 1 full, 2 filling. */
   distribution: { items: number[]; cups: number[] };
   /**

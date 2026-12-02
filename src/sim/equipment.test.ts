@@ -270,10 +270,12 @@ describe('arms sharing a gantry', () => {
     expect(body.steps[0]?.k).toBe('leave');
     body.fault = 5;
     let min = Infinity;
-    for (let t = 0; t < 4.9; t += 0.002) {
+    // Until an operator has come and repaired it.
+    for (let t = 0; t < 60 && body.fault > 0; t += 0.002) {
       s.advance(0.002);
       min = Math.min(min, gap(s));
     }
+    expect(body.fault).toBe(0);
     expect(min).toBeGreaterThanOrEqual(clearance - 1e-9);
     // Still waiting beside the mover with its spring.
     expect(spring.job).toBe('place');

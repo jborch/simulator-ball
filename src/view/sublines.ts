@@ -9,7 +9,7 @@ import { heldLength } from '../sim/layout';
 import type { Frame } from '../sim/protocol';
 import { colletLoopLength, colletPoint, denestHeights, tubPocket, tubSize } from '../sim/cartridges';
 import { pose } from '../sim/track';
-import { BELT_Y, M, TABLE, cyl, label, lerp, local, mat, span, v3 } from './build';
+import { BELT_Y, M, TABLE, cyl, label, lerp, local, mat, repairText, span, v3 } from './build';
 import { batch, block, finish, hardware, hose, plate, profile, round, visionCamera } from './hardware';
 import { contactPatch } from './hall';
 import { CLEAR } from './clear';
@@ -189,7 +189,7 @@ export class SpringBaseLineView {
   update(f: Frame, t: number): void {
     const d = this.cfg.distribution;
     const fd = f.feeders.find((x) => x.id === this.cfg.orienter.feeder);
-    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins);
+    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''));
 
     const { phase, progress } = f.orienter;
     this.chuckPart.visible = phase !== 'idle';
@@ -200,7 +200,7 @@ export class SpringBaseLineView {
     this.rejects.textContent = `${this.cfg.orienter.id} rejects: ${f.counters.bins[this.cfg.orienter.id] ?? 0}`;
     const fault = f.alarms.orienter;
     this.status.classList.toggle('jam', fault > 0);
-    this.status.textContent = fault > 0 ? `${this.cfg.orienter.id}: FAULT (${Math.ceil(fault)} s)` : `${this.cfg.orienter.id} ${this.cfg.orienter.name}`;
+    this.status.textContent = fault > 0 ? `${this.cfg.orienter.id}: FAULT (${repairText(fault, f.attended.includes('orienter'))})` : `${this.cfg.orienter.id} ${this.cfg.orienter.name}`;
 
     const items = f.distribution.items;
     this.pool.forEach((o, i) => {
@@ -482,7 +482,7 @@ export class HousingDialView {
   update(f: Frame, t: number): void {
     const d = this.cfg.dial;
     const fd = f.feeders.find((x) => x.id === d.feeder);
-    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins);
+    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''));
     const { slots, labels, turn, active } = f.dial;
     this.disc.rotation.y = (turn * 2 * Math.PI) / d.nests;
     this.housings.forEach((h, pos) => {
@@ -506,9 +506,9 @@ export class HousingDialView {
     this.status.classList.toggle('jam', alarm);
     this.status.textContent =
       dialJam > 0
-        ? `Housing dial: JAM (${Math.ceil(dialJam)} s)`
+        ? `Housing dial: JAM (${repairText(dialJam, f.attended.includes('dialJam'))})`
         : labelRoll > 0
-          ? `${d.label.id}: label roll change (${Math.ceil(labelRoll)} s)`
+          ? `${d.label.id}: label roll empty (${repairText(labelRoll, f.attended.includes('labelRoll'))})`
           : `${d.load.id}–${d.inspect.id} housing dial · roll ${f.dial.roll}`;
   }
 }

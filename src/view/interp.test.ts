@@ -20,6 +20,7 @@ const frame = (t: number, s: number): Frame => ({
     distribution: { items: [], cups: [] },
     dial: { slots: [], labels: [], turn: 0, roll: 0, active: { load: false, label: false, inspect: false, eject: false } },
     alarms: { dialJam: 0, labelRoll: 0, orienter: 0, destacker: 0 },
+  attended: [],
   cartridges: { used: 0, changing: 0, robot: { a: 0, r: 0, z: 0, phase: 'idle', holding: null, label: null }, collets: [] },
   tray: { count: 0, changing: 0, line: [], stacked: 0, rejected: 0, stack: 0 },
   batch: null,

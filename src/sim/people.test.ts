@@ -167,16 +167,106 @@ describe('operators', () => {
     expect(near / moments).toBeLessThan(0.0005);
   });
 
-  test("don't change how the line runs", () => {
-    const run = (shift: Shift) => {
-      const s = new Simulation({ seed: 5, shift });
+  /** Runs the hall, working off `left` as the plant would, until it is done. Returns how long it took. */
+  const clear = (h: ReturnType<typeof hall>, id: string, get: () => number, set: (v: number) => void): number => {
+    let t = 0;
+    while (get() > 0) {
+      if (t > 300) throw new Error(`${id} never cleared`);
+      h.run(DT);
+      if (h.plant.attended.includes(id)) set(Math.max(0, get() - DT));
+      t += DT;
+    }
+    return t;
+  };
+
+  test('a stop lasts longer the further away they are', () => {
+    const time = (feeder: string) => {
+      const h = hall('day', 4);
+      h.s.nextRound = 1000;
+      h.run(1);
+      const f = h.plant.feeders.find((x) => x.id === feeder)!;
+      f.jam = 20;
+      return clear(h, feeder, () => f.jam, (v) => (f.jam = v));
+    };
+    // The infeed is by the chairs; the housings are at the far end on the other side of the line.
+    expect(time('bodies')).toBeGreaterThan(20 + 3);
+    expect(time('housings')).toBeGreaterThan(time('bodies') + 6);
+    expect(time('housings')).toBeLessThan(20 + 25);
+  });
+
+  test('a stop nobody is at is not worked off; with everyone busy it waits its turn', () => {
+    const h = hall('night');
+    h.s.nextRound = 1000;
+    const p = h.plant;
+    const [a, b, c] = ['bodies', 'housings'].map((id) => p.feeders.find((f) => f.id === id)!).concat(p.feeders.find((f) => f.id === 'bases')!);
+    a.jam = b.jam = 40;
+    h.run(1);
+    c.jam = 5;
+    h.run(30);
+    expect([...p.attended].sort()).toEqual(['bodies', 'housings']);
+    expect(c.jam).toBe(5);
+    b.jam = 0;
+    h.run(25);
+    expect([...p.attended].sort()).toEqual(['bases', 'bodies']);
+  });
+
+  test('one operator clears two robots of a station one after the other', () => {
+    const h = hall();
+    const i = LINE.stations.findIndex((d) => (d.robots?.length ?? 0) > 1);
+    const rs = h.plant.stations[i].robots;
+    const ids = LINE.stations[i].robots!.map((r) => r.id);
+    rs[0].fault = rs[1].fault = 10;
+    let both = 0;
+    for (let t = 0; t < 60; t += DT) {
+      h.run(DT);
+      if (h.plant.attended.length > 1) both++;
+      rs.forEach((r, k) => h.plant.attended.includes(ids[k]) && (r.fault = Math.max(0, r.fault - DT)));
+    }
+    expect(both).toBe(0);
+    expect(rs.map((r) => r.fault).slice(0, 2)).toEqual([0, 0]);
+  });
+
+  test('every stop is cleared in the end, also while the shifts keep changing', () => {
+    const h = hall('day', 2);
+    const { feeders, stations } = h.plant;
+    const st = stations.flatMap((x, i) => x.robots.map((r, k) => ({ r, id: LINE.stations[i].robots![k].id })));
+    const since = new Map<string, number>();
+    let longest = 0;
+    let t = 0;
+    const order: Shift[] = ['day', 'evening', 'night'];
+    h.run(3600, () => {
+      t += DT;
+      const n = Math.round(t / DT);
+      if (n % 2500 === 0) st[(n / 2500) % st.length].r.fault ||= 35;
+      if (n % 6100 === 0) feeders[(n / 6100) % feeders.length].jam ||= 25;
+      if (n % 4700 === 0) h.shift(order[(n / 4700) % 3]);
+      const work = (id: string, left: number, set: (v: number) => void) => {
+        if (left <= 0) return;
+        since.set(id, since.get(id) ?? t);
+        if (!h.plant.attended.includes(id)) return;
+        set(Math.max(0, left - DT));
+        if (left > DT) return;
+        longest = Math.max(longest, t - since.get(id)!);
+        since.delete(id);
+      };
+      for (const { r, id } of st) work(id, r.fault, (v) => (r.fault = v));
+      for (const f of feeders) work(f.id, f.jam, (v) => (f.jam = v));
+    });
+    expect(longest).toBeGreaterThan(40);
+    expect(longest).toBeLessThan(200);
+    for (const from of since.values()) expect(t - from).toBeLessThan(200);
+  });
+
+  test('the same seed on the same shift gives the same line, whatever the scene seed', () => {
+    const run = (sceneSeed: number) => {
+      const s = new Simulation({ seed: 5, shift: 'day', sceneSeed });
       s.command({ type: 'start' });
-      s.advance(60);
-      s.command({ type: 'scene', shift: 'night' });
-      s.advance(60);
+      s.advance(40);
+      s.command({ type: 'fault', target: 'EM11-BODY' });
+      s.advance(80);
       return { good: s.state.mes.good, movers: s.state.plant.movers.map((m) => m.s), rng: s.state.rng.seed };
     };
-    expect(run('day')).toEqual(run('evening'));
+    expect(run(1)).toEqual(run(2));
   });
 
   test('the lighting follows the shift unless it is fixed', () => {

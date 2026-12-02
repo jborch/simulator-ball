@@ -12,7 +12,7 @@ export interface SimOptions {
   /** Wall-clock time that sim time 0 corresponds to (for event timestamps). */
   epochMs?: number;
   cfg?: LineConfig;
-  /** Scene seed (camera mounts, wear, what the people do; see SceneState). Default: the sim seed. */
+  /** Scene seed (camera mounts, wear; see SceneState). Default: the sim seed. */
   sceneSeed?: number;
   /** Default: daylight. */
   lighting?: SceneState['lightingMode'];
@@ -42,7 +42,8 @@ export class Simulation {
     this.state = {
       epochMs,
       scene: { seed: sceneSeed, lighting: lightingMode === 'shift' ? shift : lightingMode, lightingMode, shift, shiftMode, utcOffsetMin },
-      people: createPeople(sceneSeed, shift),
+      // From the sim seed: what the operators do decides how long stops last.
+      people: createPeople(opts.seed ?? 1, shift),
       rng,
       plant: createPlant(this.cfg, rng),
       plc: createPlc(this.cfg),

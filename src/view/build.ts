@@ -76,6 +76,9 @@ export function cyl(r: number, h: number, m: THREE.Material, seg = 24): THREE.Me
   return mesh;
 }
 
+/** What a stop waits for: an operator to come, or the work they have left. */
+export const repairText = (left: number, attended: boolean) => (attended ? `${Math.ceil(left)} s` : 'operator called');
+
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 export interface Reach {

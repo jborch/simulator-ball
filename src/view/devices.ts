@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { FeederDef, LineConfig, PartType } from '../sim/config';
 import { gripRadius, heldLength, trayPocket } from '../sim/layout';
 import type { Frame, RobotFrame } from '../sim/protocol';
-import { M, RAIL_Y, type Reach, TABLE, cyl, label, local, mat, span } from './build';
+import { M, RAIL_Y, type Reach, TABLE, cyl, label, local, mat, repairText, span } from './build';
 import type { Models } from './models';
 import { StockInstances, batch, block, finish, gland, hardware, hose, plate, profile, round, visionCamera } from './hardware';
 import { contactPatch } from './hall';
@@ -882,7 +882,7 @@ export class FeederView {
     return { at: inline.at, ring, count: l.element, id: inline.id };
   }
 
-  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}): void {
+  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}, attended = false): void {
     for (const { pin, at } of this.gates) {
       const clearance = items.reduce((gap, item) => Math.min(gap, Math.abs(item - at)), Infinity);
       const open = THREE.MathUtils.clamp((this.partRadius + 0.006 - clearance) / 0.003, 0, 1);
@@ -902,7 +902,7 @@ export class FeederView {
     this.lastT = t;
     if (!jammed) this.bulk.rotation.y -= dt * 0.6;
     this.tag.classList.toggle('jam', jammed);
-    this.tag.textContent = jammed ? `${this.name}: JAM (${Math.ceil(jam)} s)` : this.name;
+    this.tag.textContent = jammed ? `${this.name}: JAM (${repairText(jam, attended)})` : this.name;
     const flash = jammed && Math.floor(t * 3) % 2 === 0;
     this.bowlMat.emissive.setHex(flash ? 0xc01818 : 0x000000);
     this.bowlMat.emissiveIntensity = flash ? 0.8 : 0;
@@ -1152,11 +1152,11 @@ export class TrayView {
     load.group.position.copy(local(a, this.trayY + dy, this.cfg.layout.tray.r));
   }
 
-  update(tray: Frame['tray'], t: number, refill = 0): void {
+  update(tray: Frame['tray'], t: number, refill = 0, attended = false): void {
     // The destacker's stack goes down as trays are used; empty, it waits for the operator.
     this.empties.forEach((e, i) => (e.visible = i < Math.min(tray.stack, TrayView.STACK)));
     this.destacker.classList.toggle('jam', refill > 0);
-    this.destacker.textContent = refill > 0 ? `Destacker empty: refilling (${Math.ceil(refill)} s)` : `Destacker: ${tray.stack} trays`;
+    this.destacker.textContent = refill > 0 ? `Destacker empty (${repairText(refill, attended)})` : `Destacker: ${tray.stack} trays`;
     const pack = this.cfg.layout.tray.a;
     const tl = this.cfg.trays;
     // During a change the destacker slides the next empty tray from under its stack into place.

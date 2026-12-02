@@ -91,6 +91,7 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     distribution: createDistribution(cfg),
     dial: createDial(cfg),
     alarms: createAlarms(),
+    attended: [],
     // Reject bins of the loop stations, and the chutes of the sub-line inspections.
     bins: Object.fromEntries([
       ...cfg.stations.filter((d) => d.bin).map((d) => [d.bin!, 0]),

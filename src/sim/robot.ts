@@ -214,11 +214,11 @@ function timer(robot: Robot, seconds: number, dt: number): boolean {
 
 /** Advances a station robot one plant step. */
 export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, rdef: RobotDef, robot: Robot, dt: number): void {
-  // An axis fault freezes the robot until the (simulated) operator has repaired it.
+  // A fault freezes the robot until an operator has come and repaired it.
   if (robot.fault > 0) {
     robot.phase = 'fault';
     robot.va = robot.vr = robot.vz = 0;
-    robot.fault -= dt;
+    if (p.attended.includes(rdef.id)) robot.fault -= dt;
     if (robot.fault <= 0) {
       robot.fault = 0;
       robot.faultKind = 'axis';

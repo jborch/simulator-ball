@@ -219,7 +219,8 @@ export class Hud {
     f.stations.forEach((s) => {
       const el = $(`#st-${s.id}`);
       el.dataset.status = s.status;
-      const fault = s.fault > 0 ? ` · repair in ${Math.ceil(s.fault)} s` : '';
+      const attended = this.cfg.stations.find((d) => d.id === s.id)?.robots?.some((r) => f.attended.includes(r.id)) ?? false;
+      const fault = s.fault > 0 ? (attended ? ` · operator at work, ${Math.ceil(s.fault)} s left` : ' · operator called') : '';
       el.title = `${STATUS_TEXT[s.status]}${fault}${s.moverId ? ` · mover ${s.moverId}` : ''}${s.scrap ? ` · ${s.scrap} scrapped` : ''}`;
       (el.querySelector('.bar i') as HTMLElement).style.width = `${Math.round((s.progress ?? 0) * 100)}%`;
     });
@@ -262,10 +263,10 @@ export class Hud {
       ['Checked springs', checked, springRoom, `${checked}/${springRoom}`, false],
       ['Spring bases', f.distribution.items.length + cups, 30, a.orienter > 0 ? 'EM13 fault' : `${f.distribution.items.length} + ${cups}/4`, a.orienter > 0],
       ['Labelled housings', labelled, c.dial.nests, a.dialJam > 0 ? 'dial jam' : `${labelled}/${c.dial.nests}`, a.dialJam > 0],
-      ['Label roll', f.dial.roll, c.faults.labelRoll, a.labelRoll > 0 ? 'changing' : String(f.dial.roll), a.labelRoll > 0],
+      ['Label roll', f.dial.roll, c.faults.labelRoll, a.labelRoll > 0 ? (f.attended.includes('labelRoll') ? 'changing' : 'empty') : String(f.dial.roll), a.labelRoll > 0],
       ['Full collets', collets, c.cartridges.collets.count, `${collets}/${c.cartridges.collets.count}`, false],
       ['Cartridges in nest', pockets - f.cartridges.used, pockets, f.cartridges.changing > 0 ? 'changing' : String(pockets - f.cartridges.used), false],
-      ['Empty trays', f.tray.stack, c.faults.trayStack, a.destacker > 0 ? 'refilling' : String(f.tray.stack), a.destacker > 0],
+      ['Empty trays', f.tray.stack, c.faults.trayStack, a.destacker > 0 ? (f.attended.includes('destacker') ? 'refilling' : 'empty') : String(f.tray.stack), a.destacker > 0],
     ];
     $('#buffers').innerHTML = rows
       .map(([name, v, cap, text, alarm]) => `<div class="gauge${alarm ? ' alarm' : ''}"><span>${name}</span><span class="g-bar"><i style="width:${Math.min(100, (100 * v) / cap)}%"></i></span><b>${text}</b></div>`)

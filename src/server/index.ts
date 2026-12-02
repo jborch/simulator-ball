@@ -27,7 +27,7 @@
 //                     distortion, flicker, shake and a slightly different mount on every run
 //
 // Scene and visible incidents (for testing vision; see src/sim/incidents.ts):
-//   SCENE_SEED        camera mounts, mover wear and what the operators do (default: new each run)
+//   SCENE_SEED        camera mounts and mover wear (default: new each run)
 //   SCENE_SHIFT       clock, day, evening or night (default clock: by the server's local time)
 //   SCENE_LIGHTING    shift, day, evening, night or dim (default shift: follows the shift)
 //   INCIDENT_LOG      append each visible incident's start and end to this file (JSON lines)

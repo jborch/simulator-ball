@@ -243,9 +243,9 @@ export class StationView {
     const f = fa.stations[index];
     for (const feeder of this.feeders) {
       const fd = fa.feeders.find((x) => x.id === feeder.id);
-      feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, fa.counters.bins);
+      feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, fa.counters.bins, fa.attended.includes(feeder.id));
     }
-    this.tray?.update(fa.tray, t, fa.alarms.destacker);
+    this.tray?.update(fa.tray, t, fa.alarms.destacker, fa.attended.includes('destacker'));
     this.bin?.setCount(fa.counters.bins[this.def.bin!] ?? 0);
     this.scrap.setCount(f.scrap);
 

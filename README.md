@@ -62,7 +62,7 @@ environment variables always take precedence over the files.
 | `RTSP_CHROME_ARGS` | – | Extra Chrome flags, space-separated (e.g. to choose the GPU backend) |
 | `RTSP_BITRATE_KBPS` | `1500` (`4000` with realism off) | H.264 bit rate per camera |
 | `CAMERA_REALISM` | on | `off` for clean rendered pictures. See [camera realism](#camera-realism-and-vision-tests) |
-| `SCENE_SEED` | new every run | Seed for how the cameras are mounted, the movers' wear and what the operators do |
+| `SCENE_SEED` | new every run | Seed for how the cameras are mounted and the movers' wear |
 | `SCENE_SHIFT` | `clock` | `clock` (the server's local time), `day`, `evening` or `night`. See [people and shifts](#people-and-shifts) |
 | `SCENE_LIGHTING` | `shift` | `shift` (follows the shift), `day`, `evening`, `night` or `dim`. Fix it (e.g. `day`) for vision runs that shouldn't see the light change at 06, 14 and 22 |
 | `INCIDENT_LOG` | – | Append every visible incident's start and end to this file (JSON lines): the ground truth for vision tests |
@@ -245,8 +245,14 @@ through the airlock door in the back left corner, and only when it is shut behin
   Anyone still at a station finishes there first.
 
 Shifts go by the server's local time. Pick one under **Shift** in the panel (or with `SCENE_SHIFT`)
-to see a handover now or to stay on one shift. The people don't affect production: a fault takes
-its repair time whoever walks over, so the same seed gives the same output on every shift.
+to see a handover now or to stay on one shift.
+
+**Stops last until someone has fixed them.** A fault, jam or alarm has an amount of work
+(10–80 s, `faults` in `src/sim/config.ts`), and it only goes down while an operator stands there
+working on it. So a stop lasts longer the further away the nearest free operator is, and longer
+still when they are all busy: calls are taken in the order they came, and each operator does one
+thing at a time. With fewer people at night, stops pile up more easily. The panel and the labels
+say *operator called* until someone is there, and then count down the work left.
 
 ## How it fits together
 

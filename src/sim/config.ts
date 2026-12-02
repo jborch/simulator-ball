@@ -250,37 +250,41 @@ export const LINE = {
     },
   },
   distribution: { from: 2.2, speed: 0.12, pitch: 0.012, r: 0.3, cupR: 0.24, divert: 0.3, cupZ: 0.21, stations: ['EM14A', 'EM14B', 'EM14C', 'EM14D'] },
-  /** Random faults, all drawn from the seeded RNG. Repair times are uniform in [min, max] seconds. */
+  /**
+   * Random faults, all drawn from the seeded RNG. Repair times are uniform in [min, max] seconds, and
+   * are the operator's work at the station: how long a stop lasts also depends on how far away they
+   * were and whether they were free (people.ts), typically some 10 s more.
+   */
   faults: {
     enabled: true,
     /** Probability that feeding one part jams the bowl (four bowls: about 6 jams an hour in all). */
     feederJamPerPart: 1 / 600,
-    feederRepair: [20, 60] as [number, number],
+    feederRepair: [10, 50] as [number, number],
     /**
      * Mean operating seconds (robot busy) between axis faults, per robot. With 17 robots that is
      * about 7 axis faults an hour on the line, as v1 had with half as many robots.
      */
     robotMtbf: 3000,
-    robotRepair: [30, 90] as [number, number],
+    robotRepair: [20, 80] as [number, number],
     /** Probability that a placed part doesn't seat and is lost. */
     misplaceRate: 0.003,
     /** Probability that the housing dial jams on a turn, and the time to clear it. */
     dialJamPerIndex: 1 / 2500,
-    dialRepair: [20, 60] as [number, number],
+    dialRepair: [10, 50] as [number, number],
     /** Labels on a roll at EM31; changing an empty roll. */
     labelRoll: 500,
-    rollChange: [30, 60] as [number, number],
+    rollChange: [20, 50] as [number, number],
     /** Mean operating seconds between EM13 orienter faults, and the repair time. */
     orienterMtbf: 2400,
-    orienterRepair: [20, 60] as [number, number],
+    orienterRepair: [10, 50] as [number, number],
     /** Probability that EM00 drops a cartridge it picks from the nest (it is scrapped). */
     pickMiss: 0.003,
     /** Empty trays the destacker holds; refilling it once empty. */
     trayStack: 20,
-    stackRefill: [30, 60] as [number, number],
+    stackRefill: [20, 50] as [number, number],
     /** Probability that an EM14 press stroke overloads (the press stops until reset), and the reset time. */
     pressOverload: 0.002,
-    overloadRepair: [30, 90] as [number, number],
+    overloadRepair: [20, 80] as [number, number],
   },
   batch: {
     /**

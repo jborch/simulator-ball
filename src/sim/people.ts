@@ -2,8 +2,9 @@
 // over from the shift before, sit on the chairs when nothing is wrong, walk round the line now and
 // then, and go to a station that calls for an operator. Then they go home through the airlock.
 //
-// They only follow what the line does. A fault is cleared after its own repair time (which counts
-// the walk over), so people never change how the line runs, and they have their own random stream.
+// A stop (robot fault, feeder jam, sub-line alarm) is only worked off while an operator stands at it:
+// `PlantState.attended` lists what they have their hands on. So it lasts longer the further away the
+// nearest free operator is, and longest when they are all busy. One operator does one thing at a time.
 import type { LineConfig } from './config';
 import { cells } from './cells';
 import { AIRLOCK, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
@@ -57,7 +58,7 @@ export interface Person {
   path: Spot[];
   /** Seconds before they set off (time to notice a call, or to get up one after another). */
   wait: number;
-  /** Seconds spent at the station since arriving or since its call was cleared, whichever is less. */
+  /** Seconds spent at the station since its call was cleared. */
   idle: number;
   /** Seconds they have been waiting for someone in the way. */
   held: number;
@@ -75,6 +76,8 @@ export interface PeopleState {
   handover: number | null;
   /** Airlock door: 0 shut, 1 open. */
   door: number;
+  /** Calls that are up, longest waiting first. */
+  queue: string[];
   /** Seconds until someone sets off round the line. */
   nextRound: number;
   rng: RngState;
@@ -92,7 +95,7 @@ const STAY = 3;
 const ROUND: [number, number] = [50, 110];
 /** Longest wait for someone in the way (s). */
 const MAX_HELD = 4;
-/** Two calls this close together are one job. */
+/** Calls this close together are left to one operator, who takes them one after the other. */
 const SAME_PLACE = 0.9;
 
 /** Cell at which each feeder and sub-line alarm is attended. */
@@ -120,7 +123,7 @@ function person(rng: RngState, id: number, shift: Shift, at: Spot, goal: Goal, d
 export function createPeople(seed: number, shift: Shift): PeopleState {
   const rng = { seed: (seed ^ 0x9e0913) | 0 };
   const list = crew(shift).map((id, i) => ({ ...person(rng, id, shift, chairFront(i), { type: 'seat' as const, chair: i }, 'on'), sit: 1 }));
-  return { shift, list, expected: [], handover: null, door: 0, nextRound: uniform(rng, 10, 40), rng };
+  return { shift, list, expected: [], handover: null, door: 0, queue: [], nextRound: uniform(rng, 10, 40), rng };
 }
 
 /** Where an operator stands at a machine: outside its guard, at `x` along the line. */
@@ -130,17 +133,27 @@ function outside(x: number, above: boolean): Spot {
   return { x, y: above ? out : -out };
 }
 
-/** The calls for an operator that are up now, and where they are attended. */
-export function calls(p: PlantState, cfg: LineConfig): { id: string; x: number; y: number }[] {
-  const out: { id: string; x: number; y: number }[] = [];
+export interface Call {
+  /** The robot, feeder or sub-line alarm that has stopped. */
+  id: string;
+  /** Where an operator stands to clear it. */
+  x: number;
+  y: number;
+}
+
+/** The calls for an operator that are up now. */
+export function calls(p: PlantState, cfg: LineConfig): Call[] {
+  const out: Call[] = [];
   const atCell = (id: string, cellId: string) => {
     const c = cells.find((k) => k.id === cellId)!;
     out.push({ id, ...outside(c.x, c.z < 0) });
   };
   p.stations.forEach((st, i) => {
-    if (!st.robots.some((r) => r.fault > 0)) return;
-    const at = pose(cfg.track, cfg.stations[i].s);
-    out.push({ id: st.id, ...outside(at.x, at.y > 0) });
+    st.robots.forEach((r, k) => {
+      if (r.fault <= 0) return;
+      const at = pose(cfg.track, cfg.stations[i].s);
+      out.push({ id: cfg.stations[i].robots![k].id, ...outside(at.x, at.y > 0) });
+    });
   });
   for (const f of p.feeders) if (f.jam > 0) atCell(f.id, FEEDER_CELL[f.id]);
   for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) atCell(id, ALARM_CELL[id]);
@@ -221,26 +234,42 @@ function stepShift(s: PeopleState, shift: Shift, dt: number): void {
 }
 
 /** Sends people to calls, home, round the line or back to their chairs. */
-function assign(s: PeopleState, up: ReturnType<typeof calls>, dt: number): void {
+function assign(s: PeopleState, up: Call[], dt: number): void {
+  const isUp = (id: string) => up.some((c) => c.id === id);
+  const taken = (id: string) => s.list.some((p) => p.goal.type === 'call' && p.goal.id === id);
+  s.queue = s.queue.filter(isUp);
+  for (const c of up) if (!s.queue.includes(c.id)) s.queue.push(c.id);
+  const waiting = () => s.queue.filter((id) => !taken(id)).map((id) => up.find((c) => c.id === id)!);
+
   let gone = 0;
   for (const p of s.list) {
+    if (p.goal.type === 'call' && isUp(p.goal.id)) {
+      p.idle = 0;
+      continue;
+    }
     if (p.goal.type === 'call') {
-      const { id } = p.goal;
-      const there = p.path.length === 0 && p.v === 0;
-      // The next thing at the same machine keeps them there.
-      const here = up.some((c) => c.id === id || away(c, p.goal as Spot) < SAME_PLACE);
-      p.idle = here || !there ? 0 : p.idle + dt;
-      if (p.idle < STAY) continue;
+      // Cleared. The next thing at the same machine is a side step away; otherwise a last look.
       p.working = false;
+      const { goal } = p;
+      const next = p.duty === 'leaving' ? undefined : waiting().find((c) => away(c, goal) < SAME_PLACE);
+      if (next) {
+        p.goal = { type: 'call', ...next };
+        p.path = away(p, next) > 0.01 ? [{ x: next.x, y: next.y }] : [];
+        p.idle = 0;
+        continue;
+      }
+      p.idle += dt;
+      if (p.idle < STAY) continue;
       if (p.duty !== 'leaving') rest(s, p);
     }
     if (p.duty === 'leaving' && p.goal.type !== 'exit') send(p, { type: 'exit', slot: freeSpot(s, 'exit') }, gone++ * 1.2);
     // From the handover to a chair, once those going home are out of the way.
     if (p.duty === 'on' && p.goal.type === 'handover' && !s.list.some((q) => q.goal.type === 'exit' && q.y < 5.7) && freeChair(s) !== null) rest(s, p);
   }
-  for (const c of up) {
+  for (const c of waiting()) {
+    // Whoever is at that machine takes it next.
     if (s.list.some((p) => p.goal.type === 'call' && away(p.goal, c) < SAME_PLACE)) continue;
-    const free = s.list.filter((p) => p.duty === 'on' && p.goal.type !== 'call');
+    const free = s.list.filter((p) => p.duty === 'on' && !(p.goal.type === 'call' && isUp(p.goal.id)));
     if (!free.length) break;
     const far = (p: Person) => pathLength(p, route(p, c));
     const p = free.reduce((a, b) => (far(b) < far(a) ? b : a));
@@ -289,7 +318,7 @@ function move(s: PeopleState, p: Person, dt: number): void {
     const off = turn(p, goalHeading(p.goal), dt);
     if (off > 0.02) return;
     if (p.goal.type === 'seat') p.sit = Math.min(1, p.sit + dt / SIT_TIME);
-    p.working = p.goal.type === 'call';
+    p.working = p.goal.type === 'call' && p.idle === 0;
     return;
   }
   p.working = false;
@@ -345,4 +374,5 @@ export function stepPeople(s: PeopleState, p: PlantState, cfg: LineConfig, shift
   assign(s, calls(p, cfg), dt);
   for (const q of s.list) move(s, q, dt);
   stepDoor(s, dt);
+  p.attended = s.list.flatMap((q) => (q.working && q.goal.type === 'call' ? [q.goal.id] : []));
 }
