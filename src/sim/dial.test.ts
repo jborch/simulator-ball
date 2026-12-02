@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, test } from 'vitest';
 import { catalogue } from '../catchai/catalogue';
 import { Mapper } from '../catchai/mapper';
 import { LINE, type LineConfig } from './config';
+import { zones } from './guards';
 import { processId, stationById, subProcessId } from './machine';
 import { Simulation } from './simulation';
 import { judge, snapCurve } from './snap';
@@ -109,6 +110,37 @@ test('the dial holds still while EM40 does not take housings, and none is lost',
   expect(robot.fault).toBe(0);
   expect(JSON.stringify(d.slots.map((x) => x?.uid ?? null))).not.toBe(before);
   expect(held).toBeGreaterThan(0);
+}, 60_000);
+
+test('a press stroke held up halfway is reported at the times it really moved', () => {
+  const s = sim();
+  const i = s.cfg.stations.findIndex((x) => x.id === 'EM40');
+  const robot = s.state.plant.stations[i].robots[0];
+  const { door } = zones(s.cfg).stations[i];
+  for (let t = 0; t < 300 && !(robot.phase === 'press' && robot.pressTime > 0.2); t += 0.001) s.advance(0.001);
+  expect(robot.phase).toBe('press');
+  const from = s.state.epochMs + (s.state.plant.t - robot.pressTime) * 1000;
+  // Nobody about, and the guard door held open for twelve seconds.
+  s.state.people.list = [];
+  s.drainEvents();
+  for (let t = 0; t < 12; t += 0.005) {
+    s.state.plant.guards[door].k = 1;
+    s.advance(0.005);
+  }
+  s.state.plant.guards[door].k = 0;
+  s.advance(5);
+  const e = s.drainEvents().find((x): x is SeriesEvent => x.kind === 'series')!;
+  expect(Math.abs(e.start - from)).toBeLessThan(5);
+  expect(e.pauses).toHaveLength(1);
+  const cat = catalogue(s.cfg);
+  const keys = (names: string[], k: string) => Object.fromEntries(names.map((n, j) => [n, `${k}${j}`]));
+  const m = new Mapper(cat, { properties: keys(cat.properties.map((x) => x.Name), 'p'), events: keys(cat.events.map((x) => x.Name), 'e'), batchTypeId: 1, scopedIdBase: 0, created: 0, warnings: [] });
+  const times = m.map(e).map((o) => (o.k === 'data' ? Date.parse(o.v.Logged) : 0));
+  const gaps = times.slice(1).map((t, j) => t - times[j]);
+  expect(times[0] - from).toBeLessThan(5);
+  expect(gaps.filter((g) => g > 100)).toHaveLength(1);
+  expect(Math.max(...gaps)).toBeGreaterThan(11_900);
+  expect(times.at(-1)! - times[0]).toBeLessThan(12_700);
 }, 60_000);
 
 describe('snap judging', () => {

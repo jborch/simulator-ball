@@ -90,8 +90,7 @@ export class EnclosureView {
     const rows = [1, -1].map((sign) => GUARD_DOORS.filter((d) => Math.sign(d.y) === sign).sort((a, b) => a.x - b.x));
     const bounds = new Map<GuardDoorDef, [number, number]>();
     for (const row of rows) {
-      // Walls meet halfway between neighbouring machines.
-      const edges = [row[0].x - row[0].w / 2 + 0.03, ...row.slice(1).map((d, i) => (row[i].x + row[i].w / 2 + d.x - d.w / 2) / 2), row[row.length - 1].x + row[row.length - 1].w / 2 - 0.03];
+      const edges = [row[0].x - row[0].w / 2, ...row.map((d) => d.x + d.w / 2)];
       row.forEach((d, i) => bounds.set(d, [edges[i], edges[i + 1]]));
       edges.forEach((x, i) => {
         // Where one machine is deeper than the next, a return closes the step between their fronts.
@@ -179,12 +178,15 @@ export class EnclosureView {
         profile(g, [from, ENCLOSURE_TOP - RAIL / 2, z], [x, ENCLOSURE_TOP - RAIL / 2, z], RAIL);
         block(g, (from + x) / 2, 0.45, z, Math.abs(x - from) - POST, 0.7, 0.014, panel);
         for (const y of [0.1, 0.81]) profile(g, [from, y, z], [x, y, z], RAIL);
+        block(g, (from + x) / 2, 0.048, z, Math.abs(x - from) - POST, 0.088, 0.01, rubber);
       }
       wall(g, [x, -END_BAY.y], [x, END_BAY.y], DECK - 0.004);
       profile(g, [x, ENCLOSURE_TOP - RAIL / 2, -END_BAY.y], [x, ENCLOSURE_TOP - RAIL / 2, END_BAY.y], RAIL);
       for (const y of [0.1, 0.81]) profile(g, [x, y, -END_BAY.y], [x, y, END_BAY.y], RAIL);
       for (const s of [-1, 1]) block(g, x, 0.45, s * END_BAY.y * 0.5, 0.014, 0.7, END_BAY.y - 0.02, panel);
       block(g, x + dir * 0.01, 0.45, 0, 0.004, 0.7, 0.02, alu);
+      // Kick strips down to the floor.
+      block(g, x, 0.048, 0, 0.01, 0.088, 2 * END_BAY.y - POST, rubber);
     }
   }
 

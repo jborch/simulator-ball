@@ -38,13 +38,14 @@ function measure(cfg: LineConfig, rng: RngState, m: Mover, load: Load, key: Qual
 export interface Stroke {
   duration: number;
   end: number;
+  pauses: [number, number][];
 }
 
 /** EM40 records the press stroke it just did, sampled over the time the stroke really took. */
 function recordSnap(cfg: LineConfig, rng: RngState, m: Mover, load: Load, stroke: Stroke): CycleResult {
   const peak = measure(cfg, rng, m, load, 'snapForce', 0)!;
   const position = measure(cfg, rng, m, load, 'snapPosition', 0)!;
-  const snap = snapCurve(cfg, rng, peak, position, stroke.duration, stroke.end);
+  const snap = snapCurve(cfg, rng, peak, position, stroke.duration, stroke.end, stroke.pauses);
   return { measurement: snap.peak, snap };
 }
 
@@ -60,7 +61,7 @@ export function placeOnMover(
   op: PlaceOp,
   moverId: number,
   label?: string,
-  stroke: Stroke = { duration: 0, end: p.t },
+  stroke: Stroke = { duration: 0, end: p.t, pauses: [] },
 ): CycleResult | null {
   const m = moverById(p, moverId);
   if (op.kind === 'load') {

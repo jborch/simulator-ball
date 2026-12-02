@@ -122,8 +122,9 @@ export class Mapper {
         // One device data row per sample, like the original's snap curve; the first carries the start event.
         const names = Object.keys(e.values);
         const n = e.values[names[0]].length;
+        const at = (ms: number) => e.start + ms + (e.pauses ?? []).reduce((sum, [after, still]) => sum + (ms >= after ? still : 0), 0);
         return Array.from({ length: n }, (_, i) =>
-          this.data(e.process, e.start + i * e.interval, i === 0 ? { [e.startEvent]: `ID: ${this.id(e.scopedId)}` } : {}, Object.fromEntries(names.map((k) => [k, e.values[k][i]]))),
+          this.data(e.process, at(i * e.interval), i === 0 ? { [e.startEvent]: `ID: ${this.id(e.scopedId)}` } : {}, Object.fromEntries(names.map((k) => [k, e.values[k][i]]))),
         );
       }
       case 'batch': {

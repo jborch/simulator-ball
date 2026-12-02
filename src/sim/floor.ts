@@ -31,11 +31,14 @@ export const CHAIRS: readonly Spot[] = [3.15, 4.05, 4.95].map((y) => ({ x: -6.7,
 /** The desk behind the chairs: its front and back edge (x) and its ends (y). */
 export const DESK = { front: -7.02, back: -7.72, from: 2.7, to: 5.4, top: 0.75 } as const;
 /**
- * Where the next shift stands during the handover, in front of the chairs. The first row is enough
- * unless the shifts change in quick succession; the others are reached from the aisle, so they fill
- * from the far end.
+ * Where the next shift stands during the handover: in a row in front of the chairs. More places, in
+ * pairs reached from the aisle (the far one first), are only needed when the shifts change in quick
+ * succession.
  */
-export const HANDOVER: readonly Spot[] = Array.from({ length: 9 }, (_, i) => ({ x: -4.6 + 0.8 * Math.floor(i / 3), y: 4.0 + 0.75 * (i < 3 ? i : 2 - (i % 3)) }));
+export const HANDOVER: readonly Spot[] = [
+  ...[4.0, 4.75, 5.5].map((y) => ({ x: -4.6, y })),
+  ...[-3.8, -3.0, -2.2].flatMap((x) => [4.75, 4.0].map((y) => ({ x, y }))),
+];
 /** Test bench at the end wall, between two of its doors, and where people stand at it (facing -x). */
 export const BENCH = { front: -8.3, back: -8.9, from: -3.4, to: -1.6, top: 0.95 } as const;
 export const BENCH_PLACES: readonly Spot[] = [

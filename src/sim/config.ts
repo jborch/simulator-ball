@@ -213,7 +213,7 @@ export const LINE = {
     },
     { id: 'bases', unit: 'UN01', part: 'springBase', interval: 0.8, track: 0.2, pitch: 0.012, speed: 0.12, pickZ: 0.2 },
     // Housings go onto the dial at EM30: the track ends at the dial's load position.
-    { id: 'housings', unit: 'UN02', part: 'housing', interval: 1.1, track: 0.24, pitch: 0.03, speed: 0.12, pickZ: 0.3, r: 0.61 },
+    { id: 'housings', unit: 'UN02', part: 'housing', interval: 1.1, track: 0.24, pitch: 0.03, speed: 0.12, pickZ: 0.3, r: 0.61, bowl: 0.36 },
   ] as FeederDef[],
   /**
    * EM13 takes spring bases off the end of their feeder track, turns each to the right angle and
@@ -459,6 +459,8 @@ export interface FeederDef {
   speed: number;
   /** Gripper height when picking from the end of the track; feeders sit on stands so parts are near safe height. */
   pickZ: number;
+  /** How far along the belt from where its parts are taken the bowl stands, if not right behind it. */
+  bowl?: number;
   /** Where the track's pick end is (station-local r), if not at `layout.feederR`. */
   r?: number;
   /** Inline inspection on the track: camera at `at`, air jet at `jetAt` (track positions, 0 = pick end). */

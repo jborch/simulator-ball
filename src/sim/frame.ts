@@ -1,5 +1,6 @@
 // Builds the compact per-frame view of the state that clients render (~30 Hz).
 import type { LineConfig } from './config';
+import { zones } from './guards';
 import type { Frame, RobotFrame, StationFrame } from './protocol';
 import { tubSize } from './cartridges';
 import type { CartridgeCell, Dial, Orienter, PlantState, PlantStation, Robot, SimState } from './types';
@@ -35,9 +36,9 @@ function orienterProgress(cfg: LineConfig, o: Orienter): number {
 }
 
 /** The dial's housings by position, with what is printed on them, and what each position is doing. */
-function dialFrame(cfg: LineConfig, d: Dial): Frame['dial'] {
+function dialFrame(cfg: LineConfig, d: Dial, still: boolean): Frame['dial'] {
   const state = (x: Dial['slots'][number]) => (!x ? 0 : x.ok === false ? 4 : x.inspected ? 3 : x.label ? 2 : 1);
-  const running = (op: keyof Dial['jobs']) => d.jobs[op] !== null && d.jobs[op] !== 'done';
+  const running = (op: keyof Dial['jobs']) => !still && d.jobs[op] !== null && d.jobs[op] !== 'done';
   return {
     slots: d.slots.map(state),
     labels: d.slots.map((x) => x?.label ?? null),
@@ -67,17 +68,20 @@ function stationFault(cfg: LineConfig, p: PlantState, i: number): number {
 
 export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   const { plant, plc, mes } = s;
+  const zone = zones(cfg);
   const stations: StationFrame[] = plc.stations.map((st, i) => {
     const ps = plant.stations[i];
+    const open = plant.guards[zone.stations[i].door].k > 0;
     return {
       id: st.id,
-      status: st.status,
+      // The guard is shown as it is, also while the PLC isn't scanning the stations (E-stop).
+      status: open && ps.robots.length && !ps.robots.some((r) => r.fault > 0) ? 'doorOpen' : st.status,
       gateClosed: ps.gateClosed,
       moverId: st.moverId,
       progress: cameraProgress(cfg, ps, i),
       robots: ps.robots.map(robotFrame),
       fault: stationFault(cfg, plant, i),
-      laser: ps.laser !== null,
+      laser: ps.laser !== null && !open,
       scrap: plant.scrap[st.id] ?? 0,
     };
   });
@@ -120,7 +124,7 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     stations,
     feeders: plant.feeders.map((f) => ({ id: f.id, items: f.items.map((it) => mm(it.x)), jam: f.jam })),
     orienter: { phase: plant.orienter.phase, progress: orienterProgress(cfg, plant.orienter) },
-    dial: dialFrame(cfg, plant.dial),
+    dial: dialFrame(cfg, plant.dial, plant.guards[zone.dial].k > 0),
     alarms: { ...plant.alarms },
     attended: [...plant.attended],
     guards: plant.guards.map((g) => r3(g.k * g.leaf)),

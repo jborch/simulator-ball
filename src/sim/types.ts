@@ -73,6 +73,8 @@ export interface SnapResult {
   interval: number;
   /** Sim time the stroke ended (the last sample). */
   end: number;
+  /** Where the stroke stood still (a fault, an open guard door, an E-stop): after how much of it, and for how long (s). */
+  pauses: [number, number][];
 }
 
 export interface CycleResult {
@@ -149,6 +151,9 @@ export interface Robot {
   /** Time the current (or last) press stroke actually ran (frozen time excluded), and when it ended. */
   pressTime: number;
   pressEnd: number;
+  /** When that stroke last moved, and where it stood still: after how much of it, and for how long (s). */
+  pressLast: number;
+  pressPauses: [number, number][];
   /** What the current step is doing, for display. */
   phase: 'idle' | 'move' | 'grip' | 'press' | 'starved' | 'blocked' | 'fault';
   holding: Held | null;
@@ -571,6 +576,8 @@ export interface SeriesEvent {
   /** Wall-clock ms of the first sample, and ms between samples. */
   start: number;
   interval: number;
+  /** Breaks in the recording: after how many ms of it, and how long (ms). Later samples come that much later. */
+  pauses?: [number, number][];
   /** One array of samples per property name. */
   values: Record<string, number[]>;
   /** Event logged with the first sample. */

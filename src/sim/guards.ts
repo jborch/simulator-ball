@@ -17,7 +17,7 @@ export interface GuardDoorDef {
   cell: string;
   unit: string;
   name: string;
-  /** Middle and width along the line, and the plane of the wall (plan y, + for the back row). */
+  /** Middle and width of its opening along the line, and the plane of the wall (plan y, + for the back row). */
   x: number;
   w: number;
   y: number;
@@ -34,13 +34,20 @@ const REACH = 0.42;
 
 const UNIT: Record<string, string> = { UN01: 'UN01', EM13: 'UN01', EM14: 'UN01', EM15: 'UN01', UN02: 'UN02', EM00: 'UN02', UN03: 'UN03', EM61: 'UN03' };
 
+/** Where the wall in front of a machine ends toward -x or +x: halfway to the next, or just short of the last deck's end. */
+function edge(c: (typeof cells)[number], dir: -1 | 1): number {
+  const end = c.x + (dir * c.w) / 2;
+  const next = cells.filter((o) => o.z * c.z > 0 && (o.x - c.x) * dir > 0).map((o) => o.x - (dir * o.w) / 2);
+  return next.length ? (end + next.reduce((a, b) => (Math.abs(b - end) < Math.abs(a - end) ? b : a))) / 2 : end - dir * 0.03;
+}
+
 export const GUARD_DOORS: readonly GuardDoorDef[] = cells.map((c, i) => ({
   id: `DOOR${i + 1}`,
   cell: c.id,
   unit: UNIT[c.id],
   name: c.name[0] + c.name.slice(1).toLowerCase(),
-  x: c.x,
-  w: c.w,
+  x: (edge(c, -1) + edge(c, 1)) / 2,
+  w: edge(c, 1) - edge(c, -1),
   y: -Math.sign(c.z) * (Math.abs(c.z) + c.d / 2 - INSET),
 }));
 
@@ -61,11 +68,18 @@ export function standAt(door: number, leaf: Leaf): Spot {
   return { x: g.x + (leaf * g.w) / 4, y: g.y + Math.sign(g.y) * REACH };
 }
 
+interface Access {
+  door: number;
+  leaf: Leaf;
+}
+
 export interface Zones {
   /** Door in front of each station's equipment, by station index. */
-  stations: { door: number; leaf: Leaf }[];
-  feeders: Record<string, { door: number; leaf: Leaf }>;
-  alarms: Record<AlarmId, { door: number; leaf: Leaf }>;
+  stations: Access[];
+  /** Where each robot (by id), feeder and sub-line alarm is got at. */
+  robots: Record<string, Access>;
+  feeders: Record<string, Access>;
+  alarms: Record<AlarmId, Access>;
   orienter: number;
   dial: number;
   cartridges: number;
@@ -78,27 +92,31 @@ const cache = new WeakMap<LineConfig, Zones>();
 export function zones(cfg: LineConfig): Zones {
   const known = cache.get(cfg);
   if (known) return known;
-  const at = (s: number) => {
+  /** At loop position `s`, or `a` further along the belt. */
+  const at = (s: number, a = 0): Access => {
     const p = pose(cfg.track, s);
-    return guardAt(p.x, p.y > 0);
+    return guardAt(p.x + a * Math.cos(p.heading), p.y > 0);
   };
-  const station = (id: string) => at(cfg.stations.find((d) => d.id === id)!.s);
+  const position = (id: string) => cfg.stations.find((d) => d.id === id)!.s;
   const orienter = at(cfg.orienter.s);
-  const dial = station(cfg.dial.station);
-  const tray = station(cfg.layout.tray.station);
-  // A feeder stands at the station that picks from it, at the orienter, or at the housing dial.
-  const feeder = (id: string) => {
-    const user = cfg.stations.find((d) => d.robots?.some((r) => r.source === id));
-    return id === cfg.orienter.feeder ? orienter : id === cfg.dial.feeder || !user ? dial : at(user.s);
+  const dialAt = position(cfg.dial.station);
+  const dial = at(dialAt, cfg.dial.a);
+  const trayAt = position(cfg.layout.tray.station);
+  // A feeder stands behind the robot that picks from it, at the orienter, or at the housing dial.
+  const feeder = (f: LineConfig['feeders'][number]): Access => {
+    const user = cfg.stations.flatMap((d) => (d.robots ?? []).map((r) => ({ d, r }))).find(({ r }) => r.source === f.id);
+    if (f.id === cfg.orienter.feeder) return orienter;
+    return user ? at(user.d.s, user.r.home + (f.bowl ?? 0)) : at(dialAt, cfg.dial.a + (f.bowl ?? 0));
   };
   const z: Zones = {
     stations: cfg.stations.map((d) => at(d.s)),
-    feeders: Object.fromEntries(cfg.feeders.map((f) => [f.id, feeder(f.id)])),
-    alarms: { dialJam: dial, labelRoll: dial, orienter, destacker: tray },
+    robots: Object.fromEntries(cfg.stations.flatMap((d) => (d.robots ?? []).map((r) => [r.id, at(d.s, r.home)]))),
+    feeders: Object.fromEntries(cfg.feeders.map((f) => [f.id, feeder(f)])),
+    alarms: { dialJam: dial, labelRoll: dial, orienter, destacker: at(trayAt, cfg.trays.destack) },
     orienter: orienter.door,
     dial: dial.door,
-    cartridges: station(cfg.cartridges.station).door,
-    trays: tray.door,
+    cartridges: at(position(cfg.cartridges.station)).door,
+    trays: at(trayAt).door,
   };
   cache.set(cfg, z);
   return z;

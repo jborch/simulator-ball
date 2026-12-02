@@ -274,8 +274,8 @@ The whole line is enclosed: glazed walls, closed bays round the ends of the loop
 (`src/sim/guards.ts`), numbered in the direction the movers run from the infeed. Every time an
 operator works on the line, one is opened and shut again.
 
-- **Interlock:** while a door is open, the robots (and the housing dial, orienter, cartridge cell or
-  tray line) behind it stand still, so fixing one thing also stops its neighbours. Their stations
+- **Interlock:** while a door is open, the robots (and the housing dial, orienter, cup pushers,
+  cartridge cell or tray line) behind it stand still, so fixing one thing also stops its neighbours. Their stations
   show *guard door open*. The belt, the part bowls and the cameras go on.
 - **CATCH.AI:** each door is a device (`L07-UN01-DOOR1` … `L07-UN03-DOOR8`) with the Boolean property
   **Door Open** and the events **Door Opened** and **Door Closed** (which says how long it was open).

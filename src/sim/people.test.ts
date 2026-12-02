@@ -105,6 +105,24 @@ describe('shifts', () => {
     expect(h.seen.closest).toBeGreaterThan(0.4);
   });
 
+  test('during overlapping handovers nobody walks through someone standing there', () => {
+    let close = 0;
+    for (let seed = 1; seed <= 10; seed++) {
+      const h = hall('day', seed);
+      h.run(1);
+      const watch = (s: PeopleState) => {
+        for (const p of s.list)
+          for (const q of s.list)
+            if (p !== q && p.goal.type === 'handover' && p.path.length === 0 && q.goal.type === 'handover' && q.path.length > 0 && Math.hypot(p.x - q.x, p.y - q.y) < 0.35) close++;
+      };
+      h.shift('evening');
+      h.run(10 + seed, watch);
+      h.shift('night');
+      h.run(60, watch);
+    }
+    expect(close).toBe(0);
+  });
+
   test('changing the shift back and forth never leaves anyone stuck or duplicated', () => {
     for (let seed = 1; seed <= 6; seed++) {
       const h = hall('day', seed);
@@ -459,5 +477,35 @@ describe('guard doors', () => {
       [`${LINE.id}-UN01-${GUARD_DOORS[door].id}`, true],
       [`${LINE.id}-UN01-${GUARD_DOORS[door].id}`, false],
     ]);
+  }, 30_000);
+
+  test('the half that opens is the one in front of what needs fixing', () => {
+    const z = zones(LINE);
+    const half = (a: { door: number; leaf: number }) => `${GUARD_DOORS[a.door].cell} ${a.leaf}`;
+    // The infeed's two arms and bowls stand side by side; the housing bowl is left of the dial.
+    expect([z.robots['EM11-BODY'], z.feeders.bodies].map(half)).toEqual(['UN01 -1', 'UN01 -1']);
+    expect([z.robots['EM11-SPRING'], z.feeders.springs].map(half)).toEqual(['UN01 1', 'UN01 1']);
+    expect(half(z.feeders.housings)).toBe('UN02 -1');
+    expect(half(z.alarms.dialJam)).toBe('UN02 1');
+  });
+
+  test('no cup is filled behind an open door, and the interlock shows during an E-stop too', () => {
+    const s = new Simulation({ seed: 4, shift: 'night', cfg: steadyConfig() });
+    s.command({ type: 'start' });
+    s.advance(60);
+    s.command({ type: 'fault', target: 'EM14B' });
+    const i = LINE.stations.findIndex((d) => d.id === 'EM14C');
+    const door = zones(LINE).stations[i].door;
+    const cups = () => JSON.stringify(s.state.plant.distribution.cups);
+    // Parts are at hand and the cups are empty, so they would be filled at once.
+    for (let t = 0; t < 60 && s.state.plant.guards[door].k < 1; t += 0.01) s.advance(0.01);
+    for (const c of s.state.plant.distribution.cups) Object.assign(c, { full: false, filling: 0, sr: null });
+    const before = cups();
+    s.advance(5);
+    expect(s.state.plant.guards[door].k).toBe(1);
+    expect(cups()).toBe(before);
+    s.command({ type: 'abort' });
+    s.advance(1);
+    expect(s.frame().stations[i].status).toBe('doorOpen');
   }, 30_000);
 });

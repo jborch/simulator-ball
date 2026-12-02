@@ -31,6 +31,8 @@ export function createRobot(safeZ: number, home: number, nextFault: number): Rob
     pressFrom: safeZ,
     pressTime: 0,
     pressEnd: 0,
+    pressLast: 0,
+    pressPauses: [],
     phase: 'idle',
     holding: null,
     op: null,
@@ -341,6 +343,8 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
         robot.dwellMech = step.mech;
         robot.pressFrom = robot.z;
         robot.pressTime = 0;
+        robot.pressPauses = [];
+        robot.pressLast = p.t - dt;
         robot.ta = robot.a;
         robot.tr = robot.r;
         robot.tz = moverHeight(p, cfg, rdef, robot);
@@ -351,6 +355,9 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
       robot.z = robot.tz + (robot.pressFrom - robot.tz) * k;
       robot.vz = robot.dwellMech > 0 ? ((robot.tz - robot.pressFrom) / step.mech) * p.speed : 0;
       // Only time the stroke really ran counts (a frozen robot isn't stepped at all).
+      const still = p.t - robot.pressLast - dt;
+      if (still > dt / 2) robot.pressPauses.push([robot.pressTime, still]);
+      robot.pressLast = p.t;
       robot.pressTime += dt;
       finished = robot.dwellMech <= 0;
       if (finished) robot.pressEnd = p.t;
@@ -380,7 +387,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
 function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef, robot: Robot): void {
   const misplaced = cfg.faults.enabled && random(rng) < cfg.faults.misplaceRate;
   const label = robot.holding?.kind === 'part' ? robot.holding.label : undefined;
-  const stroke = { duration: robot.pressTime, end: robot.pressEnd };
+  const stroke = { duration: robot.pressTime, end: robot.pressEnd, pauses: robot.pressPauses };
   const result = misplaced || !robot.op ? null : placeOnMover(p, cfg, rng, def, robot.op, robot.moverId, label, stroke);
   if (result === null) p.scrap[def.id] = (p.scrap[def.id] ?? 0) + 1;
   // The PLC records the parts as placed either way: it can't see that one didn't seat.

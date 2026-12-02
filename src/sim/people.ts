@@ -205,7 +205,12 @@ export function calls(p: PlantState, cfg: LineConfig): Call[] {
   const z = zones(cfg);
   const out: Call[] = [];
   const add = (id: string, at: { door: number; leaf: Leaf }) => out.push({ id, ...at, ...standAt(at.door, at.leaf) });
-  p.stations.forEach((st, i) => st.robots.forEach((r, k) => r.fault > 0 && add(cfg.stations[i].robots![k].id, z.stations[i])));
+  p.stations.forEach((st, i) =>
+    st.robots.forEach((r, k) => {
+      const { id } = cfg.stations[i].robots![k];
+      if (r.fault > 0) add(id, z.robots[id]);
+    }),
+  );
   for (const f of p.feeders) if (f.jam > 0) add(f.id, z.feeders[f.id]);
   for (const id of Object.keys(p.alarms) as AlarmId[]) if (p.alarms[id] > 0) add(id, z.alarms[id]);
   return out;
