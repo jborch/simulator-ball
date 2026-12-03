@@ -4,6 +4,7 @@ import { applyCommand } from './commands';
 import { buildFrame } from './frame';
 import { createPlc, scanPlc } from './plc';
 import type { IncidentChange } from './incidents';
+import { type OddityChange, stepOddities } from './oddities';
 import type { Command, Frame } from './protocol';
 import { createPeople, shiftAt, stepPeople, updateScene } from './people';
 import type { SceneState, SimEvent, SimState } from './types';
@@ -23,6 +24,10 @@ export interface SimOptions {
   localOffsetMs?: number;
   /** Visible incidents happen by themselves (with faults on). Default: yes. */
   incidents?: boolean;
+  /** So do harmless oddities. Default: yes. */
+  oddities?: boolean;
+  /** The operators clean and service the machines when it is due (with faults on). Default: yes. */
+  maintenance?: boolean;
 }
 
 /** Headless line: plant + PLC + MES, stepped in fixed increments. Pure; no timers or DOM. */
@@ -53,6 +58,8 @@ export class Simulation {
       mes: { identifiers: {}, good: 0, rejected: 0, rejectsByCause: {}, movers: {}, retests: 0, events: [] },
     };
     this.state.plant.incidents.natural = opts.incidents ?? true;
+    this.state.plant.oddities.natural = opts.oddities ?? true;
+    this.state.plant.upkeep.planned = opts.maintenance ?? true;
     this.stepsPerScan = Math.round(this.cfg.plcScan / this.cfg.plantDt);
   }
 
@@ -78,6 +85,7 @@ export class Simulation {
   private stepHall(dt: number): void {
     updateScene(this.state);
     stepPeople(this.state.people, this.state.plant, this.cfg, this.state.scene.shift, dt);
+    stepOddities(this.state.plant, this.cfg, dt);
   }
 
   drainEvents(): SimEvent[] {
@@ -90,6 +98,13 @@ export class Simulation {
   drainIncidents(): IncidentChange[] {
     const log = this.state.plant.incidents.log;
     this.state.plant.incidents.log = [];
+    return log;
+  }
+
+  /** The same for what only looks odd. */
+  drainOddities(): OddityChange[] {
+    const log = this.state.plant.oddities.log;
+    this.state.plant.oddities.log = [];
     return log;
   }
 

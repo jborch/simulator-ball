@@ -320,6 +320,64 @@ button.danger:not(:disabled) {
   margin-top: 6px;
 }
 
+#upkeep table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+#upkeep th {
+  text-align: left;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+#upkeep td {
+  padding: 1px 4px 1px 0;
+  white-space: nowrap;
+}
+
+#upkeep td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+#upkeep button {
+  font-size: 11px;
+  padding: 1px 6px;
+}
+
+#upkeep .level {
+  display: block;
+  width: 44px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+#upkeep .level i {
+  display: block;
+  height: 100%;
+  background: #34c759;
+}
+
+#upkeep .level[data-level='mid'] i {
+  background: #ffc400;
+}
+
+#upkeep .level[data-level='high'] i {
+  background: #ff3b30;
+}
+
+#upkeep .chk {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+
 #doors {
   display: flex;
   gap: 4px;

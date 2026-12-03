@@ -8,6 +8,7 @@ import type { Models } from './models';
 import { StockInstances, batch, block, finish, gland, hardware, hose, plate, profile, round, visionCamera } from './hardware';
 import { contactPatch } from './hall';
 import { miniConveyor } from './conveyor';
+import { ODD_TINT, showShade } from './finishes';
 import { AssemblyView, HeldView, housingPart } from './movers';
 import { LooseHose, OilLeak } from './wear';
 import { BOWL, RAMP_R, dischargeAt, floorProfile, housingBowlLayout, laneAt, measureHousing } from './bowl';
@@ -216,7 +217,7 @@ class ArmView {
     this.rod.scale.y = Math.max(0.001, this.glandY - tip);
     this.rod.position.y = tip;
     this.carrier.travel(-r.r);
-    this.held.show(r.holding, r.label);
+    this.held.show(r.holding, r.label, r.odd);
     // Jaws close on the held part's top; open a few mm wider when empty.
     if (this.fingers.length) {
       const radius = this.cfg.parts[this.payload].radius;
@@ -268,7 +269,7 @@ export class RobotView {
     models: Models,
     payloads: PartType[],
     withLaser: boolean,
-    press = false,
+    private readonly press = false,
     /** The leg (the one toward -a or +a) its station's camera sees, where oil would run down. */
     seen: -1 | 1 = 1,
   ) {
@@ -364,6 +365,11 @@ export class RobotView {
       this.laser = beam;
       this.group.add(beam);
     }
+  }
+
+  /** The leg of the gantry the station's camera sees best. */
+  get leg() {
+    return { ...this.legs[0], round: !this.press };
   }
 
   /** Names the robots of station `station` for the object oracle. */
@@ -608,6 +614,7 @@ export class FeederView {
   private readonly feederR: number;
   private readonly gates: { pin: THREE.Mesh; at: number }[] = [];
   private readonly partRadius: number;
+  private readonly housings: boolean;
   private readonly bowlMat = M.bowl.clone();
   /** Loose parts in the bowl; they circulate while the feeder runs. */
   private readonly bulk = new THREE.Group();
@@ -640,6 +647,7 @@ export class FeederView {
     const part = cfg.parts[def.part];
     const partR = def.part === 'body' ? 0.0078 : part.radius;
     this.partRadius = partR;
+    this.housings = def.part === 'housing';
     const partLen = part.length;
     const cw = 2 * partR + 0.003;
     const wallH = Math.min(0.028, Math.max(0.006, partLen * 0.28));
@@ -922,7 +930,7 @@ export class FeederView {
     return { at: inline.at, ring, count: l.element, id: inline.id };
   }
 
-  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}, attended = false, crooked = 0): void {
+  update(items: number[], jam: number, t: number, bins: Record<string, number> = {}, attended = false, crooked = 0, odd: readonly number[] = []): void {
     for (const { pin, at } of this.gates) {
       const clearance = items.reduce((gap, item) => Math.min(gap, Math.abs(item - at)), Infinity);
       const open = THREE.MathUtils.clamp((this.partRadius + 0.006 - clearance) / 0.003, 0, 1);
@@ -931,6 +939,7 @@ export class FeederView {
     this.pool.forEach((o, i) => {
       o.visible = i < items.length;
       if (!o.visible) return;
+      if (this.housings) showShade(o, odd.includes(i));
       o.position.z = -(this.feederR + items[i]);
       // The parts ride up on each other and lean, more and more of them.
       const lean = crooked * (i % 3 === 0 ? 1 : 0.55) * Math.min(1, 0.2 + items[i] * 20);
@@ -960,6 +969,7 @@ export class FeederView {
 class TrayLoad {
   readonly group = new THREE.Group();
   private readonly pens: StockInstances;
+  private odd = '';
 
   constructor(cfg: LineConfig, models: Models, penBase: number) {
     const t = cfg.layout.tray;
@@ -973,8 +983,13 @@ class TrayLoad {
     this.group.add(this.pens.group);
   }
 
-  fill(n: number): void {
+  /** `odd`: the pockets with a pen of another shade. */
+  fill(n: number, odd: readonly number[]): void {
     this.pens.count(n);
+    const key = odd.join();
+    if (key === this.odd) return;
+    this.odd = key;
+    this.pens.tint('HousingBlue', ODD_TINT, odd);
   }
 }
 
@@ -1219,7 +1234,7 @@ export class TrayView {
     // During a change the destacker slides the next empty tray from under its stack into place.
     const k = tray.changing > 0 ? 1 - tray.changing / this.cfg.trayChange : 1;
     this.place(this.current, tl.destack + (pack - tl.destack) * k);
-    this.current.fill(tray.count);
+    this.current.fill(tray.count, tray.odd);
     const passing = tray.line.some(([a]) => a > pack && a < pack + 0.115);
     this.trayStop.position.y = this.trayY + (passing || tray.changing > 0 ? -0.018 : 0);
     this.line.forEach((load, i) => {
@@ -1227,7 +1242,7 @@ export class TrayView {
       load.group.visible = !!tr;
       if (!tr) return;
       this.place(load, tr[0]);
-      load.fill(tr[1]);
+      load.fill(tr[1], tray.lineOdd[i] ?? []);
     });
     this.ring.emissiveIntensity = tray.line.some((x) => x[2] === 1) && Math.floor(t * 8) % 2 === 0 ? RING_FLASH : RING_IDLE;
     // The stack waiting to be collected, the top tray showing its pens.
@@ -1235,7 +1250,7 @@ export class TrayView {
     this.stacked.forEach((s, i) => (s.visible = i < n - 1));
     this.top.group.visible = n > 0;
     this.top.group.position.copy(local(tl.end + tl.stackAt, TABLE + Math.max(0, n - 1) * 0.012, this.cfg.layout.tray.r));
-    this.top.fill(this.cfg.traySize);
+    this.top.fill(this.cfg.traySize, tray.topOdd);
     this.outLabel.textContent = `Trays out: ${tray.stacked}`;
     this.rackLabel.textContent = `${tl.check.id} rejects: ${tray.rejected}`;
   }

@@ -11,7 +11,7 @@ import { type RngState, normal } from './rng';
 import type { PlantState, SimState, TrayLine } from './types';
 
 export function createTrayLine(): TrayLine {
-  return { trays: [], stacked: 0, rejected: 0, waiting: 0, results: [] };
+  return { trays: [], stacked: 0, rejected: 0, waiting: 0, odd: [], results: [] };
 }
 
 /**
@@ -40,10 +40,11 @@ export function stepTray(p: PlantState, cfg: LineConfig, rng: RngState, toolClea
     }
     if (cfg.faults.enabled) t.stack--;
     const q = cfg.quality.trayCheck;
-    p.trayLine.trays.push({ sr: t.sr, count: t.count, x: packAt, phase: 'toCheck', mechLeft: 0, fixedLeft: 0, from: 0, quality: normal(rng, q.mean, q.sd), ok: null });
+    p.trayLine.trays.push({ sr: t.sr, count: t.count, odd: t.odd, x: packAt, phase: 'toCheck', mechLeft: 0, fixedLeft: 0, from: 0, quality: normal(rng, q.mean, q.sd), ok: null });
     p.pensOut += t.count;
     p.traysOut++;
     t.count = 0;
+    t.odd = [];
     t.sr = null;
     t.discharge = false;
     t.changing = cfg.trayChange;
@@ -91,6 +92,7 @@ export function stepTrayLine(p: PlantState, cfg: LineConfig, rng: RngState, dt: 
     if (tr.ok) {
       line.stacked++;
       line.waiting++;
+      line.odd.push(tr.odd);
     } else line.rejected++;
   }
 }

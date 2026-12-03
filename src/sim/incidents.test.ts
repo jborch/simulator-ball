@@ -309,7 +309,7 @@ describe('visible incidents', { timeout: 60_000 }, () => {
       s.command({ type: 'fault', target: 'BELT' });
       expect(until(s, () => s.state.plant.attended.includes('belt'), 60)).toBe(true);
       const { door, leaf } = doorAt(s.cfg, s.state.plant.splice);
-      expect(s.state.plant.guards[door]).toEqual({ k: 1, leaf });
+      expect(s.state.plant.guards[door]).toMatchObject({ k: 1, leaf });
     }
   });
 

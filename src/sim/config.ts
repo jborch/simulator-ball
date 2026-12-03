@@ -256,7 +256,8 @@ export const LINE = {
   },
   distribution: { from: 2.2, speed: 0.12, pitch: 0.012, r: 0.3, cupR: 0.24, divert: 0.3, cupZ: 0.21, stations: ['EM14A', 'EM14B', 'EM14C', 'EM14D'] },
   /**
-   * Random faults, all drawn from the seeded RNG. Repair times are uniform in [min, max] seconds, and
+   * Random faults, all drawn from the seeded RNG (more or less often as the machines are dirty and worn,
+   * see `upkeep`). Repair times are uniform in [min, max] seconds, and
    * are the operator's work at the station: how long a stop lasts also depends on how far away they
    * were and whether they were free (people.ts), typically some 10 s more.
    */
@@ -318,6 +319,37 @@ export const LINE = {
      * an EM14 press goes through to its stop), and that a loose pen catches on a gate it passes.
      */
     strike: { droppedPart: 0.12, tiltedPen: 0.35, emptyMover: 0.2, missingSpring: 0.5, loosePen: 0.05 },
+  },
+  /**
+   * Cleaning and maintenance (upkeep.ts). Dirt and wear make stops more likely: `risk` is how much, as
+   * a + b·k + c·k² of how dirty or worn a machine is (0..1). The fault rates above are for the usual state of it.
+   */
+  upkeep: {
+    /** Hours of running until a machine is as dirty as it gets, give or take `soiling`, and until it is long overdue for a service. */
+    dirtyAfter: 8,
+    soiling: [0.6, 1.6] as [number, number],
+    wornAfter: 24,
+    risk: [0.55, 0.8, 1.2] as [number, number, number],
+    /** Work to clean or service a machine (s). */
+    clean: [45, 75] as [number, number],
+    service: [90, 150] as [number, number],
+    /** When the line stands still anyway, it is done this much before it is due. */
+    early: 0.6,
+  },
+  /** What looks unusual but leads to nothing (oddities.ts). They come about by themselves when faults are on. */
+  oddities: {
+    /** Chance that an operator leaves one behind as they shut the door, by what they have done there. */
+    leave: {
+      tool: { repair: 0.1, service: 0.2 },
+      cloth: { clean: 0.3 },
+      tape: { repair: 0.05, service: 0.1 },
+      smudge: { repair: 0.06, other: 0.06, service: 0.1 },
+    } as Record<'tool' | 'cloth' | 'tape' | 'smudge', Partial<Record<'repair' | 'clean' | 'service' | 'other', number>>>,
+    /** Chance that whoever works at the same half of a door next takes a tool or cloth along. */
+    takeAlong: 0.6,
+    /** Hours of running between batches of housings in another shade, and how many there are in one. */
+    lotEvery: 3,
+    lot: [120, 300] as [number, number],
   },
   batch: {
     /**

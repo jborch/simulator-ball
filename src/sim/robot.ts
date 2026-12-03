@@ -11,7 +11,9 @@ import { colletAtPick } from './cartridges';
 import { isEmpty, runsInto, wear } from './incidents';
 import { seatedTip, trayPocket } from './layout';
 import { type RngState, random } from './rng';
+import { zones } from './guards';
 import type { Distribution, Feeder, PlaceOp, PlantState, Robot, RobotJob, RobotStep } from './types';
+import { wearRisk } from './upkeep';
 
 export function createRobot(safeZ: number, home: number, nextFault: number): Robot {
   return {
@@ -224,7 +226,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
     return;
   }
   if (cfg.faults.enabled && robot.job !== null) {
-    robot.nextFault -= dt;
+    robot.nextFault -= dt * wearRisk(p, cfg, zones(cfg).robots[rdef.id].door);
     if (robot.nextFault <= 0) {
       robot.fault = repairTime(rng, cfg.faults.robotRepair);
       return;
@@ -321,7 +323,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
         collet.hold = 'pick';
       } else if (rdef.source === 'dial') {
         const part = takeFromDial(p, cfg);
-        robot.holding = { kind: 'part', parts: [...(rdef.parts ?? [])], ids: [part.sr], label: part.label ?? undefined };
+        robot.holding = { kind: 'part', parts: [...(rdef.parts ?? [])], ids: [part.sr], label: part.label ?? undefined, ...(part.odd ? { odd: true } : {}) };
       } else if (rdef.source === 'cup') {
         const cup = cupFor(p, def);
         robot.holding = { kind: 'part', parts: [...(rdef.parts ?? [])], ids: [cup.sr] };
@@ -345,7 +347,7 @@ export function stepRobot(p: PlantState, cfg: LineConfig, rng: RngState, def: St
 
     case 'press': {
       // An EM14 press stroke can overload: the press stops until the operator resets it.
-      if (!robot.stepStarted && cfg.faults.enabled && rdef.step === 'springBase' && random(rng) < cfg.faults.pressOverload) {
+      if (!robot.stepStarted && cfg.faults.enabled && rdef.step === 'springBase' && random(rng) < cfg.faults.pressOverload * wearRisk(p, cfg, zones(cfg).robots[rdef.id].door)) {
         robot.fault = repairTime(rng, cfg.faults.overloadRepair);
         robot.faultKind = 'overload';
         return;
@@ -402,6 +404,7 @@ function release(p: PlantState, cfg: LineConfig, rng: RngState, def: StationDef,
   const label = robot.holding?.kind === 'part' ? robot.holding.label : undefined;
   const stroke = { duration: robot.pressTime, end: robot.pressEnd, pauses: robot.pressPauses };
   const result = misplaced || !robot.op ? null : placeOnMover(p, cfg, rng, def, robot.op, robot.moverId, label, stroke);
+  if (result && robot.holding?.kind === 'part' && robot.holding.odd) moverById(p, robot.moverId).load!.odd = true;
   if (result === null) p.scrap[def.id] = (p.scrap[def.id] ?? 0) + 1;
   // The PLC records the parts as placed either way: it can't see that one didn't seat.
   const partIds = robot.holding?.kind === 'part' ? robot.holding.ids : undefined;
@@ -417,7 +420,10 @@ function drop(p: PlantState, robot: Robot): void {
   if (robot.holding?.kind === 'pen') {
     const t = robot.dropTarget!;
     if (t.kind === 'bin') p.bins[t.bin] = (p.bins[t.bin] ?? 0) + 1;
-    else p.tray.count++;
+    else {
+      if (robot.holding.load.odd) p.tray.odd.push(p.tray.count);
+      p.tray.count++;
+    }
   }
   robot.dropped = true;
 }

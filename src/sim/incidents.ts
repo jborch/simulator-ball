@@ -18,7 +18,9 @@ import { nextFailure } from './devices';
 import { type Leaf, guardAt, zones } from './guards';
 import { type RngState, random, uniform } from './rng';
 import { forward, pose, trackLength } from './track';
+import { tidy } from './oddities';
 import type { AlarmId, Mover, PlantState, Robot } from './types';
+import { signRisk } from './upkeep';
 
 export const SUDDEN_KINDS = ['loosePen', 'droppedPart', 'missingSpring', 'tiltedPen', 'emptyMover', 'jam'] as const;
 export const GRADUAL_KINDS = ['looseHose', 'oilLeak', 'looseGripper', 'debris', 'crookedPart', 'labelWeb', 'trayStack', 'dragging', 'beltSplice'] as const;
@@ -88,8 +90,9 @@ export interface Incident {
   /** loosePen: where it lies on the belt, as a loop position and an offset across it (m, + outward). */
   s?: number;
   offset?: number;
-  /** loosePen: the pen as built so far. */
+  /** loosePen: the pen as built so far, and whether its housing is of an odd batch (oddities.ts). */
   parts?: PartType[];
+  odd?: boolean;
   /** droppedPart: what was dropped, and where on the mover's top plate (a along, r outward, m). */
   part?: PartType;
   a?: number;
@@ -120,6 +123,8 @@ export interface IncidentState {
   /** They also happen by themselves, at the rates in the config; seconds of running until the next of each sort. */
   natural: boolean;
   next: { gradual: number; sudden: number };
+  /** How likely each gradual one is near each camera station now (see likely), brought up to date every second. */
+  odds: number[];
   /** Not yet taken by the host. */
   log: IncidentChange[];
   /** How many have led to a stop, and how many an operator put right before they did. */
@@ -144,7 +149,7 @@ export const DRAG_SKEW = 0.14;
 const MAX_LOG = 500;
 
 export function createIncidents(seed: number): IncidentState {
-  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, next: { gradual: -1, sudden: -1 }, log: [], stops: 0, averted: 0 };
+  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, next: { gradual: -1, sudden: -1 }, odds: [], log: [], stops: 0, averted: 0 };
 }
 
 function note(p: PlantState, event: IncidentChange['event'], incident: Incident, how?: IncidentChange['how']): void {
@@ -184,6 +189,13 @@ export function jamReported(p: PlantState, x: Incident): void {
 /** A stop has been repaired: whatever caused it is put right with it. */
 export function repaired(p: PlantState, stop: string): void {
   for (const x of p.incidents.list.filter((y) => y.stop === stop)) end(p, x, 'repaired');
+}
+
+/** Someone goes over the machine behind a door, and puts right what they come across that hasn't stopped it yet. */
+export function putRight(p: PlantState, cfg: LineConfig, door: number, found: (kind: GradualKind) => boolean): void {
+  for (const x of [...p.incidents.list]) {
+    if (isGradual(x.kind) && found(x.kind) && !x.stop && movingAt(p, x) === null && accessTo(p, cfg, x).door === door) end(p, x, 'fixed');
+  }
 }
 
 /** The id an operator is called to an incident by. */
@@ -243,7 +255,8 @@ export function checkStation(p: PlantState, cfg: LineConfig, station: string): b
   const there = p.incidents.list.filter((x) => !x.stop && x.k > 0.1 && near(movingAt(p, x) ?? cfg.stations.find((d) => d.id === x.station)!.s));
   for (const x of there) if (!x.seen) callTo(p, cfg, x);
   if (there.length) return true;
-  const { door, leaf } = doorAt(cfg, def.s);
+  // (To what only looks odd, if that is what there is to see.)
+  const { door, leaf } = p.oddities.list.find((x) => x.station === station && x.kind !== 'lot') ?? doorAt(cfg, def.s);
   if (!p.checks.some((c) => c.door === door)) p.checks.push({ door, leaf, left: uniform(p.incidents.rng, 5, 10) });
   return true;
 }
@@ -297,7 +310,7 @@ export function injectIncident(p: PlantState, cfg: LineConfig, kind: IncidentKin
     const m = p.movers[inc.moverId! - 1];
     const s = freeSpot(p, cfg, m.s, 0, 0.3);
     if (s !== null) {
-      const pen: Incident = { ...base(p, cfg, 'loosePen', def.id), s, offset: 0.01, angle: 0.08, parts: [...m.load!.parts] };
+      const pen: Incident = { ...base(p, cfg, 'loosePen', def.id), s, offset: 0.01, angle: 0.08, parts: [...m.load!.parts], ...(m.load!.odd ? { odd: true } : {}) };
       inc.pen = pen.id;
       st.list.push(pen);
       note(p, 'start', pen);
@@ -514,20 +527,63 @@ function wedge(p: PlantState, cfg: LineConfig, cause: Incident, m: Mover): void 
 
 // ---- Stepping ----------------------------------------------------------------------------------
 
-/** Lets them happen by themselves now and then, somewhere a camera sees it. */
+/** The door of the machine each gradual one would be at near each camera station; null for what goes round the whole line. */
+const doorsCache = new WeakMap<LineConfig, (number | null)[]>();
+function gradualDoors(cfg: LineConfig): (number | null)[] {
+  let doors = doorsCache.get(cfg);
+  if (doors) return doors;
+  const L = trackLength(cfg.track);
+  const z = zones(cfg);
+  const at = (id: string) => cfg.stations.find((d) => d.id === id)!.s;
+  const apart = (a: string, b: string) => Math.min(forward(at(a), at(b), L), forward(at(b), at(a), L));
+  doors = GRADUAL_KINDS.flatMap((kind) =>
+    cfg.incidents.stations.map((station) => {
+      if (kind === 'dragging' || kind === 'beltSplice') return null;
+      const { id } = targets(cfg, kind).reduce((a, b) => (apart(b.station, station) < apart(a.station, station) ? b : a));
+      return (id === 'label' ? z.alarms.labelRoll : id === 'destacker' ? z.alarms.destacker : (z.robots[id] ?? z.feeders[id])).door;
+    }),
+  );
+  doorsCache.set(cfg, doors);
+  return doors;
+}
+
+/** How likely each gradual one is near each camera station: its weight, times how dirty and worn the machine it comes from is. */
+function likely(p: PlantState, cfg: LineConfig): number[] {
+  const risks = p.upkeep.machines.map((_, door) => signRisk(p, cfg, door));
+  const usual = risks.reduce((n, r) => n + r, 0) / risks.length;
+  const n = cfg.incidents.stations.length;
+  return gradualDoors(cfg).map((door, i) => (cfg.incidents.gradual[GRADUAL_KINDS[Math.floor(i / n)]] * (door === null ? usual : risks[door])) / n);
+}
+
+/** Picks an index by weight. */
+function weighted(rng: RngState, weights: number[]): number {
+  let left = random(rng) * weights.reduce((n, w) => n + w, 0);
+  return Math.max(0, weights.findIndex((w) => (left -= w) <= 0));
+}
+
+/** Lets them happen by themselves now and then, somewhere a camera sees it: the gradual ones sooner where a machine is dirty or worn. */
 function stepNatural(p: PlantState, cfg: LineConfig, dt: number): void {
   const st = p.incidents;
   if (!st.natural || !cfg.faults.enabled) return;
+  const { perHour, stations } = cfg.incidents;
+  if (!st.odds.length || Math.floor(p.t) !== Math.floor(p.t - dt)) st.odds = likely(p, cfg);
+  let pace = 0;
+  for (const k of st.odds) pace += k;
   for (const sort of ['gradual', 'sudden'] as const) {
-    const mean = 3600 / cfg.incidents.perHour[sort];
-    if (st.next[sort] < 0) st.next[sort] = nextFailure(st.rng, mean);
-    st.next[sort] -= dt;
+    const weights = cfg.incidents[sort] as Record<string, number>;
+    if (st.next[sort] < 0) st.next[sort] = nextFailure(st.rng, 3600 / perHour[sort]);
+    let all = 0;
+    if (sort === 'gradual') for (const kind of GRADUAL_KINDS) all += weights[kind];
+    st.next[sort] -= sort === 'gradual' ? (dt * pace) / all : dt;
     if (st.next[sort] > 0) continue;
     st.next[sort] = -1;
-    const weights = Object.entries(cfg.incidents[sort]) as [IncidentKind, number][];
-    let pick = random(st.rng) * weights.reduce((n, [, w]) => n + w, 0);
-    const kind = (weights.find(([, w]) => (pick -= w) <= 0) ?? weights[0])[0];
-    injectIncident(p, cfg, kind, pickOne(st.rng, cfg.incidents.stations));
+    if (sort === 'gradual') {
+      const i = weighted(st.rng, st.odds);
+      injectIncident(p, cfg, GRADUAL_KINDS[Math.floor(i / stations.length)], stations[i % stations.length]);
+    } else {
+      const kinds = Object.keys(weights) as IncidentKind[];
+      injectIncident(p, cfg, kinds[weighted(st.rng, Object.values(weights))], pickOne(st.rng, stations));
+    }
   }
 }
 
@@ -591,7 +647,11 @@ export function stepCare(p: PlantState, dt: number): void {
     if (x.kind === 'jam') repaired(p, id);
   }
   for (const c of p.checks) if (p.attended.includes(`check-${c.door}`)) c.left -= dt;
-  if (p.checks.some((c) => c.left <= 0)) p.checks = p.checks.filter((c) => c.left > 0);
+  const done = p.checks.filter((c) => c.left <= 0);
+  if (!done.length) return;
+  p.checks = p.checks.filter((c) => c.left > 0);
+  p.oddities.needless += done.length;
+  for (const c of done) tidy(p, c.door, 'check');
 }
 
 /**

@@ -8,6 +8,8 @@ import type { CameraObject, Command, ToClient } from '../sim/protocol';
 import { doorStates } from '../sim/plc';
 import { Simulation } from '../sim/simulation';
 import { type IncidentChange, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
+import { ODDITY_TEXT, type OddityKind } from '../sim/oddities';
+import { GUARD_DOORS } from '../sim/guards';
 import type { SceneState, SimEvent } from '../sim/types';
 
 export interface HostOptions {
@@ -19,8 +21,11 @@ export interface HostOptions {
   scene?: { seed?: number; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode'] };
   /** Visible incidents also happen by themselves (INCIDENTS). Default: yes. */
   incidents?: boolean;
-  /** Called when a visible incident starts, develops, stops the line or ends: the ground truth for vision tests. */
-  onIncident?: (record: IncidentRecord) => void;
+  /** So do harmless oddities (ODDITIES), and the operators clean and service the machines when it is due (MAINTENANCE). Default: yes. */
+  oddities?: boolean;
+  maintenance?: boolean;
+  /** Called when a visible incident starts, develops, stops the line or ends, and when a harmless oddity comes or goes: the ground truth for vision tests. */
+  onIncident?: (record: IncidentRecord | OddityRecord) => void;
   /** `noAuth`: the CATCH.AI server has authentication off, so no API key is needed. */
   /** `timeOffsetHours`: report every time this many hours earlier (CATCHAI_TIME_OFFSET_HOURS). */
   catchai?: { url: string; apiKey?: string; noAuth?: boolean; enabled: boolean; timeOffsetHours?: number };
@@ -63,6 +68,22 @@ export interface IncidentRecord {
   how?: IncidentChange['how'];
 }
 
+/** Something that looks odd but leads to nothing: whoever flags it raises a false alarm. */
+export interface OddityRecord {
+  harmless: true;
+  event: 'start' | 'end';
+  time: string;
+  /** Counted apart from the incidents. */
+  id: number;
+  kind: OddityKind;
+  station: string;
+  /** The guard door it is behind or on. */
+  door: string;
+  after?: number;
+  /** end: `tidied` by an operator, or `gone` (the last of an odd batch has left the line). */
+  how?: 'tidied' | 'gone';
+}
+
 /** If the host stalls longer than this, skip ahead instead of replaying the gap. */
 const MAX_CATCH_UP_S = 5;
 /** Recent events sent to a viewer when it connects, so its log isn't empty. */
@@ -95,6 +116,8 @@ export class LineHost {
       lighting: options.scene?.lighting ?? 'shift',
       localOffsetMs: -new Date().getTimezoneOffset() * 60_000,
       incidents: options.incidents,
+      oddities: options.oddities,
+      maintenance: options.maintenance,
     });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
@@ -176,9 +199,9 @@ export class LineHost {
   command(command: Command, origin: string): void {
     const accepted = this.sim.command(command, origin);
     if (command.type === 'scene' && accepted) this.logScene(origin);
-    if (command.type === 'incident') {
+    if (command.type === 'incident' || command.type === 'oddity') {
       if (accepted) this.trackIncidents();
-      else this.log(`incident ${command.kind}${command.station ? ` near ${command.station}` : ''} from ${origin}: nothing suitable there now`);
+      else this.log(`${command.type} ${command.kind}${command.station ? ` near ${command.station}` : ''} from ${origin}: nothing suitable there now`);
     }
   }
 
@@ -191,8 +214,24 @@ export class LineHost {
     this.log(`scene: seed ${sc.seed}, ${shift}, ${lighting}${origin ? ` (from ${origin})` : ''}`);
   }
 
-  /** Logs what has happened to the visible incidents since the last call. */
+  /** Logs what has happened to the visible incidents and oddities since the last call. */
   private trackIncidents(): void {
+    for (const { event, t, oddity: x, how } of this.sim.drainOddities()) {
+      const after = Math.round((t - x.t) * 10) / 10;
+      const door = GUARD_DOORS[x.door].id;
+      this.log(`oddity #${x.id} ${event} (harmless): ${ODDITY_TEXT[x.kind]} near ${x.station}${how ? `, ${how} after ${after} s` : ''}`);
+      this.options.onIncident?.({
+        harmless: true,
+        event,
+        time: new Date(this.sim.state.epochMs + t * 1000).toISOString(),
+        id: x.id,
+        kind: x.kind,
+        station: x.station,
+        door,
+        ...(event === 'end' ? { after } : {}),
+        ...(how ? { how } : {}),
+      });
+    }
     for (const { event, t, incident: x, how, position } of this.sim.drainIncidents()) {
       const after = Math.round((t - x.t) * 10) / 10;
       const mover = x.moverId !== undefined && x.kind !== 'jam' ? ` (mover ${x.moverId})` : '';

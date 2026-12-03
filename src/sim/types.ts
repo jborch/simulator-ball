@@ -1,6 +1,8 @@
 import type { IncidentState } from './incidents';
 import type { Leaf } from './guards';
+import type { OddityState } from './oddities';
 import type { PeopleState } from './people';
+import type { Job, UpkeepState } from './upkeep';
 // Simulation state. Everything here is plain, JSON-serializable data so it can be
 // snapshotted and sent to other browsers (no classes, Maps, Sets or functions).
 import type { MoverProfile, PartType, QualityKey, Step } from './config';
@@ -26,6 +28,8 @@ export interface Load {
   parts: PartType[];
   quality: Partial<Record<QualityKey, number>>;
   fragile: number;
+  /** Its housing is of an odd batch (oddities.ts). */
+  odd?: boolean;
 }
 
 export interface Mover {
@@ -109,7 +113,7 @@ export interface Reader {
  * What a robot gripper holds. A part carries the SR id it was tracked by on its sub-line, if any,
  * and a housing the label printed on it.
  */
-export type Held = { kind: 'part'; parts: PartType[]; ids?: (number | null)[]; label?: string } | { kind: 'pen'; load: Load };
+export type Held = { kind: 'part'; parts: PartType[]; ids?: (number | null)[]; label?: string; odd?: boolean } | { kind: 'pen'; load: Load };
 
 export type RobotJob = 'prepick' | 'place' | 'pickMover' | 'drop';
 
@@ -188,6 +192,8 @@ export interface FeederItem {
   /** PLC shift register: SR id and eject decision once the part has been inspected. */
   sr: number | null;
   eject: boolean;
+  /** A housing of an odd batch (oddities.ts). */
+  odd?: boolean;
 }
 
 export interface Feeder {
@@ -229,6 +235,7 @@ export interface DialPart {
   label: string | null;
   quality: number | null;
   inspected: boolean;
+  odd?: boolean;
 }
 
 export type DialOp = 'load' | 'label' | 'inspect' | 'eject';
@@ -240,7 +247,7 @@ export interface Dial {
   /** Seconds left of the index turn. */
   turn: number;
   /** Per position job: seconds left while running (from = start time), 'done' once done this dwell. */
-  jobs: Record<DialOp, { left: number; from: number } | 'done' | null>;
+  jobs: Record<DialOp, { left: number; from: number; odd?: boolean } | 'done' | null>;
   /** Finished operations for the PLC to record (sim times). */
   results: { op: Exclude<DialOp, 'eject'>; uid: number; from: number; to: number; value?: number; code?: string | null }[];
   nextUid: number;
@@ -305,6 +312,8 @@ export interface DenestRobot {
 
 export interface TrayState {
   count: number;
+  /** Pockets with a pen whose housing is of an odd batch. */
+  odd: number[];
   /** PLC shift register: the SR id of the tray being filled (set once it's in place). */
   sr: number | null;
   /** Seconds left of a tray change, 0 when an empty tray is in place. */
@@ -319,6 +328,7 @@ export interface TrayState {
 export interface OutTray {
   sr: number | null;
   count: number;
+  odd: number[];
   /** Position along the conveyor (EM60's station-local a). */
   x: number;
   phase: 'toCheck' | 'checking' | 'decide' | 'out';
@@ -338,6 +348,8 @@ export interface TrayLine {
   rejected: number;
   /** Trays on the outfeed stack, waiting for an operator to collect them. */
   waiting: number;
+  /** The pockets with odd pens in each of them, the top one last. */
+  odd: number[][];
   /** Finished checks for the PLC to record (sim times). */
   results: { sr: number | null; count: number; value: number; from: number; to: number }[];
 }
@@ -378,8 +390,8 @@ export interface PlantState {
    * (people.ts). A stop is only worked off while its id is here.
    */
   attended: string[];
-  /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open) and which half. */
-  guards: { k: number; leaf: Leaf }[];
+  /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open), which half, and what someone has last worked on there. */
+  guards: { k: number; leaf: Leaf; call?: string }[];
   /** Doors where someone is sent to have a look inside, and how long that takes them (s). */
   checks: { door: number; leaf: Leaf; left: number }[];
   /** An operator holds the belt, to take something off it. */
@@ -398,6 +410,10 @@ export interface PlantState {
   pensOut: number;
   /** Visible incidents (see incidents.ts): seen by the cameras, not by the line's sensors. */
   incidents: IncidentState;
+  /** What looks unusual but leads to nothing. */
+  oddities: OddityState;
+  /** How dirty and worn the machines are, and what is to be done about it. */
+  upkeep: UpkeepState;
 }
 
 export type StationStep = 'idle' | 'read' | 'retryRead' | 'waitGroup' | 'waitRobot' | 'working' | 'write' | 'retryWrite' | 'leaving';
@@ -479,6 +495,8 @@ export interface PlcState {
   misses: number;
   /** When each guard door was opened (sim time), null while it is shut. */
   doors: (number | null)[];
+  /** The cleaning or service reported as started at each machine. */
+  jobs: (Job | null)[];
 }
 
 export interface ItemProcessedEvent {
@@ -557,7 +575,11 @@ export type StationCode =
   | 'beltFault'
   | 'beltFaultCleared'
   | 'moverJam'
-  | 'moverJamCleared';
+  | 'moverJamCleared'
+  | 'cleaningStarted'
+  | 'cleaningDone'
+  | 'serviceStarted'
+  | 'serviceDone';
 
 /** Equipment (but for robots and feeders) that stops on a fault or an empty consumable until the operator has seen to it. */
 export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker' | 'trayJam' | 'belt';

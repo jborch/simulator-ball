@@ -20,3 +20,12 @@ describe('hall clock', () => {
     host.stop();
   });
 });
+
+test('the incident log also has what only looks odd, marked as harmless', () => {
+  const records: unknown[] = [];
+  const host = new LineHost({ seed: 1, incidents: false, oddities: false, maintenance: false, onIncident: (r) => records.push(r) });
+  host.command({ type: 'oddity', kind: 'tool', station: 'EM40' }, 'test');
+  expect(records).toMatchObject([{ harmless: true, event: 'start', kind: 'tool', station: 'EM40', door: 'DOOR5' }]);
+  expect(host.sim.state.plant).toMatchObject({ incidents: { natural: false }, oddities: { natural: false }, upkeep: { planned: false } });
+  host.stop();
+});

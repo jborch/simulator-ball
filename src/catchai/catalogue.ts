@@ -67,6 +67,10 @@ export const STATION_EVENTS: Record<StationCode, EventSpec> = {
   beltFaultCleared: { Name: 'Belt Fault Cleared', Severity: Severity.Info },
   moverJam: { Name: 'Mover Jam', Severity: Severity.Error },
   moverJamCleared: { Name: 'Mover Jam Cleared', Severity: Severity.Info },
+  cleaningStarted: { Name: 'Cleaning Started', Severity: Severity.Info },
+  cleaningDone: { Name: 'Cleaning Done', Severity: Severity.Info },
+  serviceStarted: { Name: 'Service Started', Severity: Severity.Info },
+  serviceDone: { Name: 'Service Done', Severity: Severity.Info },
 };
 
 const itemType = (part: PartType) => part[0].toUpperCase() + part.slice(1);

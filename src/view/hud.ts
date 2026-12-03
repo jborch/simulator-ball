@@ -6,6 +6,8 @@ import { describeCatchAi } from './catchaiStatus';
 import type { Command, Frame } from '../sim/protocol';
 import { GRADUAL_KINDS, INCIDENT_TEXT, type IncidentKind, LEADS_TO, SUDDEN_KINDS, isGradual } from '../sim/incidents';
 import { GUARD_DOORS } from '../sim/guards';
+import { ODDITY_KINDS, ODDITY_TEXT, type OddityKind } from '../sim/oddities';
+import type { Job } from '../sim/upkeep';
 import { SHIFT } from '../sim/people';
 import { LIGHTINGS, type SceneState, SHIFTS, type SimEvent } from '../sim/types';
 import { CAMERAS } from './cameras';
@@ -86,12 +88,15 @@ export class Hud {
     // Visible incidents, injected in view of a camera (at the station it watches).
     const group = (name: string, kinds: readonly IncidentKind[]) =>
       `<optgroup label="${name}">${kinds.map((k) => `<option value="${k}">${INCIDENT_TEXT[k]}${isGradual(k) ? ` → ${LEADS_TO[k]}` : ''}</option>`).join('')}</optgroup>`;
-    $('#incident-kind').innerHTML = group('Develops until it stops something', GRADUAL_KINDS) + group('Out of place', SUDDEN_KINDS);
+    $('#incident-kind').innerHTML = group('Develops until it stops something', GRADUAL_KINDS) + group('Out of place', SUDDEN_KINDS) +
+      `<optgroup label="Looks odd, but is harmless">${ODDITY_KINDS.map((k) => `<option value="${k}">${ODDITY_TEXT[k]}</option>`).join('')}</optgroup>`;
+    const harmless = (kind: string): kind is OddityKind => (ODDITY_KINDS as readonly string[]).includes(kind);
     $('#incident-cam').innerHTML =
       CAMERAS.map((c) => `<option value="${c.mount.station}">${c.name}</option>`).join('') + '<option value="">Anywhere</option>';
     $('#incident-inject').addEventListener('click', () => {
       const station = $<HTMLSelectElement>('#incident-cam').value;
-      const kind = $<HTMLSelectElement>('#incident-kind').value as IncidentKind;
+      const kind = $<HTMLSelectElement>('#incident-kind').value as IncidentKind | OddityKind;
+      if (harmless(kind)) return this.send({ type: 'oddity', kind, ...(station ? { station } : {}) });
       const seconds = Number($<HTMLSelectElement>('#incident-time').value);
       this.send({ type: 'incident', kind, ...(station ? { station } : {}), ...(isGradual(kind) && seconds ? { seconds } : {}) });
     });
@@ -101,6 +106,16 @@ export class Hud {
     $('#check-cam').innerHTML = CAMERAS.map((c) => `<option value="${c.mount.station}">${c.name}</option>`).join('');
     $('#check-send').addEventListener('click', () => this.send({ type: 'check', station: $<HTMLSelectElement>('#check-cam').value }));
     $<HTMLInputElement>('#incident-natural').addEventListener('change', (e) => this.send({ type: 'incidents', natural: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>('#oddity-natural').addEventListener('change', (e) => this.send({ type: 'oddities', natural: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>('#upkeep-planned').addEventListener('change', (e) => this.send({ type: 'maintenance', planned: (e.target as HTMLInputElement).checked }));
+    $('#upkeep-rows').innerHTML = GUARD_DOORS.map(
+      (d, i) =>
+        `<tr id="upkeep-${i}"><td title="Behind guard door ${i + 1}">${i + 1} ${d.name}</td><td><span class="level"><i></i></span></td><td><span class="level"><i></i></span></td>` +
+        `<td><span class="muted" hidden></span><button data-job="clean">Clean</button> <button data-job="service">Service</button></td></tr>`,
+    ).join('');
+    GUARD_DOORS.forEach((d, i) => {
+      for (const b of document.querySelectorAll<HTMLButtonElement>(`#upkeep-${i} button`)) b.addEventListener('click', () => this.send({ type: 'maintain', door: d.id, job: b.dataset.job as Job }));
+    });
     $('#doors').innerHTML = GUARD_DOORS.map((d, i) => `<span class="door" id="door-${i}" title="${d.id}: ${d.name}">${i + 1}</span>`).join('');
     const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
     const hour = (h: number) => `${h}`.padStart(2, '0');
@@ -195,6 +210,25 @@ export class Hud {
     for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-cmd]')) btn.disabled = true;
   }
 
+  /** How dirty and worn each machine is, and what is being done about it. */
+  private updateUpkeep(f: Frame): void {
+    $<HTMLInputElement>('#upkeep-planned').checked = f.upkeep.planned;
+    f.upkeep.machines.forEach((m, i) => {
+      const row = $(`#upkeep-${i}`);
+      [m.dirt, m.wear].forEach((k, n) => {
+        const bar = row.querySelectorAll<HTMLElement>('.level')[n];
+        bar.dataset.level = k > 0.8 ? 'high' : k > 0.5 ? 'mid' : 'low';
+        bar.title = `${Math.round(100 * k)} %`;
+        bar.firstElementChild!.setAttribute('style', `width:${100 * k}%`);
+      });
+      const at = m.job && f.attended.includes(`${m.job}-${i}`);
+      const text = row.querySelector<HTMLElement>('.muted')!;
+      text.hidden = !m.job;
+      text.textContent = !m.job ? '' : at ? `${m.job === 'clean' ? 'cleaning' : 'service'} ${m.left} s` : `to be ${m.job === 'clean' ? 'cleaned' : 'serviced'}`;
+      for (const b of row.querySelectorAll<HTMLButtonElement>('button')) b.hidden = m.job !== null;
+    });
+  }
+
   update(f: Frame): void {
     const lighting = $<HTMLSelectElement>('#scene-lighting');
     if (document.activeElement !== lighting) lighting.value = f.scene.lightingMode;
@@ -207,6 +241,9 @@ export class Hud {
     const { stops, averted, natural } = f.incidentStats;
     $('#incident-info').textContent = `${f.incidents.length} now · ${stops} led to a stop · ${averted} put right in time`;
     $<HTMLInputElement>('#incident-natural').checked = natural;
+    $('#oddity-info').textContent = `${f.oddities.length} harmless now · ${f.oddityStats.needless} looked at for nothing`;
+    $<HTMLInputElement>('#oddity-natural').checked = f.oddityStats.natural;
+    this.updateUpkeep(f);
     const machine = $('#machine');
     machine.textContent = f.machine;
     machine.dataset.state = f.machine;

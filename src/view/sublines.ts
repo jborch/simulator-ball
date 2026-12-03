@@ -15,6 +15,7 @@ import { contactPatch } from './hall';
 import { CLEAR } from './clear';
 import { FeederView, RING_FLASH, RING_IDLE, RobotView, ringLight } from './devices';
 import { miniConveyor } from './conveyor';
+import { showShade } from './finishes';
 import { housingPart, showLabel } from './movers';
 import type { Models } from './models';
 import { LabelWeb, wearOf } from './wear';
@@ -485,10 +486,10 @@ export class HousingDialView {
   update(f: Frame, t: number): void {
     const d = this.cfg.dial;
     const fd = f.feeders.find((x) => x.id === d.feeder);
-    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''), wearOf(f, 'crookedPart', fd?.id ?? ''));
+    this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''), wearOf(f, 'crookedPart', fd?.id ?? ''), fd?.odd);
     const web = wearOf(f, 'labelWeb', 'label');
     if (web > 0 || this.web) (this.web ??= new LabelWeb(this.applicator)).update(web, [-0.014, 0.08], [0.026, 0.09], -0.0135, t);
-    const { slots, labels, turn, active } = f.dial;
+    const { slots, odd, labels, turn, active } = f.dial;
     this.disc.rotation.y = (turn * 2 * Math.PI) / d.nests;
     this.housings.forEach((h, pos) => {
       h.visible = (slots[pos] ?? 0) !== 0;
@@ -498,6 +499,7 @@ export class HousingDialView {
       // The label faces outward, where EM31 put it on and EM32 looks.
       h.rotation.y = Math.atan2(a - d.a, -(r - d.r));
       showLabel(h, labels[pos] ?? null);
+      showShade(h, odd.includes(pos));
     });
     this.applicatorPad.position.z = active.label && Math.floor(t * 4) % 2 === 0 ? -0.012 : 0;
     this.ring.emissiveIntensity = active.inspect && Math.floor(t * 8) % 2 === 0 ? RING_FLASH : RING_IDLE;
