@@ -69,7 +69,9 @@ environment variables always take precedence over the files.
 | `SCENE_SHIFT` | `clock` | `clock` (the server's local time), `day`, `evening` or `night`. See [people and shifts](#people-and-shifts) |
 | `SCENE_LIGHTING` | `shift` | `shift` (follows the shift), `day`, `evening`, `night` or `dim`. Fix it (e.g. `day`) for vision runs that shouldn't see the light change at 06, 14 and 22 |
 | `INCIDENTS` | `on` | `off`: [early signs of a stop](#early-signs-of-a-stop) don't happen by themselves, only when injected |
-| `INCIDENT_LOG` | – | Append what happens to every one of them to this file (JSON lines): the ground truth for vision tests |
+| `ODDITIES` | `on` | `off`: [harmless oddities](#harmless-oddities) don't come about by themselves either |
+| `MAINTENANCE` | `on` | `off`: the operators only [clean and service the machines](#cleaning-and-maintenance) when told to |
+| `INCIDENT_LOG` | – | Append what happens to every early sign and oddity to this file (JSON lines): the ground truth for vision tests |
 | `MEDIAMTX_PATH` / `FFMPEG_PATH` | bundled | Use these binaries instead of the bundled ones |
 
 The server listens on one port and handles:
@@ -245,13 +247,13 @@ while they take it.) If nothing is wrong they just have a look inside, which cos
 On their rounds, operators do see a pen on the belt or a part on a mover if they look in at the right
 door. So the night shift, which walks the most, finds some of them, and the day shift hardly any.
 
-It's worth this much in simulation (36 hours of each, all shifts):
+It's worth this much in simulation (three runs of 28 hours each, all shifts, the first 4 hours left out):
 
 | | Good pens an hour |
 | --- | --- |
-| No early signs (`INCIDENTS=off`) | 860 |
+| No early signs (`INCIDENTS=off`) | 861 |
 | With them, and nobody watching the cameras | 799 |
-| With them, and someone sent once they are 40 % developed | 834 |
+| With them, and someone sent once they are 40 % developed | 829 |
 
 By default they happen by themselves, about 4 developing and 2 sudden ones an hour (`incidents` in
 `src/sim/config.ts`), always where a camera can see them. Turn that off with `INCIDENTS=off` or in the panel,
@@ -274,6 +276,76 @@ all the time.
 Over the WebSocket the commands are `{ "type": "check", "station": "EM40" }`,
 `{ "type": "incident", "kind": "oilLeak", "station": "EM41", "seconds": 300 }`,
 `{ "type": "incidents", "natural": false }` and `{ "type": "scene", "shift": "night", "lighting": "day", "seed": 42 }`.
+
+### Harmless oddities
+
+A real line also has things that look unusual and lead to nothing, and a detector that flags them raises a
+false alarm. So there are some here too (`src/sim/oddities.ts`):
+
+| What the camera sees | How it comes about | Until |
+| --- | --- | --- |
+| A screwdriver, spanner or hex keys on a deck | Left behind after a repair or service | Someone working there takes it along |
+| A cloth on a deck | Left behind after cleaning | The same |
+| A strip of coloured tape on a gantry | Put there during a repair or service | The next service |
+| A hand print on the glass of a guard door | Whoever shut the door | The next cleaning |
+| Housings in a slightly different shade | A batch of 120–300 from another moulding, about every 3 hours | The last one has been collected (or rejected) |
+
+Nothing appears out of nowhere: tools, cloths, tape and hand prints are left by an operator as they shut a
+door they have worked at. The machines' decks also get dusty between cleanings, which is normal too.
+
+Someone sent to look at one takes it along (tape and housings they leave alone) and finds nothing wrong. The panel counts
+those visits as *looked at for nothing*. Each costs the line a little, because the machine stands still while
+the door is open.
+
+They go in the same log as the early signs, marked `harmless` and with ids of their own. Leave those lines
+out when you count what a detector should have found, and use them to explain its false alarms:
+
+```json
+{"harmless":true,"event":"start","time":"2026-12-02T11:31:07.410Z","id":4,"kind":"tool","station":"EM40","door":"DOOR5"}
+{"harmless":true,"event":"end","time":"2026-12-02T12:02:55.120Z","id":4,"kind":"tool","station":"EM40","door":"DOOR5","after":1907.7,"how":"tidied"}
+```
+
+`ODDITIES=off` or the panel turns them off, and you can also inject one in view of a camera
+(`{ "type": "oddity", "kind": "tape", "station": "EM40" }`, `{ "type": "oddities", "natural": false }`).
+
+## Cleaning and maintenance
+
+As the line runs, each machine gets dirty and worn (`src/sim/upkeep.ts`), and both make stops more likely:
+
+| | What you see | What it does | Full after | Put right by |
+| --- | --- | --- | --- | --- |
+| Dirt | Dust and crumbs on the deck | Feeders, the housing dial and the orienter jam more | About 8 hours of running (5–13) | Cleaning, 45–75 s |
+| Wear | Nothing | Robots fail more, presses overload more | 24 hours of running | Service, 90–150 s |
+
+Both also bring on the [early signs](#early-signs-of-a-stop) sooner. A freshly cleaned and serviced machine fails about
+half as often as usual, a neglected one two and a half times as often.
+
+The work is done behind the open guard door, so everything there stands still meanwhile. That is the
+choice: stop now for a minute or two, or run on and risk a longer stop later.
+
+- **Planned maintenance** (on by default) leaves it to the crew. They see to a machine when it is due, one at
+  a time, when nothing else waits and someone stays free for the next stop. While the line stands still
+  anyway, they also do what is due soon. Each shift has its own idea of *due* (`STYLE` in `src/sim/people.ts`): the
+  day shift services early and lets the dirt wait, and the night shift does it the other way round.
+- **By hand:** the **Cleaning and service** panel shows how dirty and worn each machine is, with buttons to have
+  it done now. Over the WebSocket: `{ "type": "maintain", "door": "DOOR3", "job": "clean" }` (or `"service"`), and
+  `{ "type": "maintenance", "planned": false }`.
+- **How it is done:** an operator takes the bucket or the toolbox from the rack by the end of the aisle, carries it to
+  the machine, opens the door and gets to work, and puts the kit back after. A stop goes first: one behind the same
+  door at once, and one elsewhere if nobody else is free. They come back and finish later.
+- **What they find:** a service also puts right the early signs at that machine, and a cleaning sweeps up the shavings
+  at a press, before they have stopped anything.
+- **CATCH.AI:** the machine's guard door reports *Cleaning Started*, *Cleaning Done*, *Service Started* and
+  *Service Done*, so planned stops can be told from the others. Dirt and wear themselves aren't measured by
+  anything on the line. The dirt shows on camera.
+
+In simulation (three runs of 28 hours each, all shifts, the first 4 hours left out):
+
+| | Good pens an hour | Stops an hour | Cleaned / serviced an hour |
+| --- | --- | --- | --- |
+| Planned maintenance (as it comes) | 799 | 14 | 2.1 / 0.7 |
+| None (`MAINTENANCE=off`) | 646 | 35 | – |
+| Three times as often as it's due | 768 | 11 | 6.2 / 2.1 |
 
 ## People and shifts
 
@@ -311,12 +383,12 @@ does one thing at a time, then takes the next call behind the same door, unless 
 more than 45 s. Otherwise the oldest call goes first. The panel and the labels say *operator called*
 until someone is at work, and then count down the work left.
 
-No downtime is set per shift: it follows from the above. In simulation (48 hours of each shift, 18
-calls an hour) it took this long on average from a call until someone was at work behind the door:
+No downtime is set per shift: it follows from the above. In simulation (36 hours of each shift, 17–20
+stops an hour) it took this long on average from a stop until someone was at work behind the door:
 
 | Day | Evening | Night |
 | --- | --- | --- |
-| 20 s | 14 s | 11 s |
+| 19 s | 13 s | 12 s |
 
 The night shift is quickest although there are only two of them, because they are already up and
 near the machines. The repair itself takes the same work on every shift.
@@ -352,7 +424,7 @@ operator works on the line, one is opened and shut again.
 - **All state is plain JSON** (`src/sim/types.ts`), and viewers only see `Frame`/event/command messages (`src/sim/protocol.ts`).
 - **Fixed time steps:** the plant steps every 1 ms and the PLC scans every 10 ms. The server drives it in real time.
 - **Smooth rendering:** the browser renders about 150 ms behind the newest frame and interpolates, which hides network jitter.
-- **Reproducible runs:** all randomness comes from seeded RNGs stored in the state (one for the line, one each for the operators and the visible incidents, all from the sim seed). The shift goes by the clock unless it is fixed, and a different crew gives different stops.
+- **Reproducible runs:** all randomness comes from seeded RNGs stored in the state (one for the line, one each for the operators, the visible incidents, the oddities and the upkeep, all from the sim seed). The shift goes by the clock unless it is fixed, and a different crew gives different stops.
 
 ### Protocol
 
@@ -402,9 +474,11 @@ backoff.
 | `plc.ts` | PLC scan: machine states, batch run-out, fault reporting, station state machines |
 | `commands.ts` | Operator commands and which machine states accept them |
 | `incidents.ts` | Early signs of a stop: what develops or is out of place, what it stops, and putting it right in time |
+| `oddities.ts` | What looks unusual but leads to nothing, and who leaves it there |
+| `upkeep.ts` | Dirt and wear, what they make more likely, and cleaning and servicing |
 | `people.ts` | The operators: shifts and how each works, handover, calls, the airlock and guard doors |
 | `guards.ts` | The enclosure's guard doors, and which equipment is behind which |
-| `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, cart, walkways and the way between places; the machine bases |
+| `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, cart, kit rack, walkways and the way between places; the machine bases |
 | `repairs.ts` | Works off robot faults, jams and alarms while an operator is at them |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
 | `machine.ts` | Small shared helpers (events, machine state, batches, ids) |
@@ -431,11 +505,12 @@ The browser uses only the config, geometry, protocol types and the command table
 | `capture.ts` | Capture mode for the RTSP streams: fixed-rate rendering, optional timestamp, MediaRecorder |
 | `camerafx.ts` | Camera realism: mount offset and shake, lens, motion blur, flicker, gain and sensor noise |
 | `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear |
-| `people.ts` | Draws the operators: walking, reading the HMI, working, sitting, typing |
+| `people.ts` | Draws the operators: walking, reading the HMI, working, wiping, carrying, sitting, typing |
 | `enclosure.ts` | Walls, end bays and roof round the line, and the sliding guard doors |
-| `furniture.ts` | The swivel chairs, the desk with its computers, the test bench and the tray cart |
+| `furniture.ts` | The swivel chairs, the desk with its computers, the test bench, the tray cart and the rack with the kits |
 | `hall.ts` | The hall: walls, floor and the airlock door |
 | `incidents.ts` | Draws what is out of place, and what that does to a mover |
+| `oddities.ts` | Draws tools, cloths, tape and hand prints left behind, and the dirt on the decks |
 | `wear.ts` | Draws what develops on the machines: hose, oil, shavings, label liner, belt splice |
 
 ### `src/catchai` (reporting, runs on the server)

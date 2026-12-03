@@ -5,11 +5,13 @@
 import { raise } from './alarms';
 import type { LineConfig } from './config';
 import { makeIdentifier } from './gs1';
+import { zones } from './guards';
 import { wear } from './incidents';
 import { emit, now, subProcessId } from './machine';
 import { evaluate } from './records';
 import { type RngState, normal, random } from './rng';
 import type { Dial, DialOp, DialPart, PlantState, SimState } from './types';
+import { dirtRisk } from './upkeep';
 
 export function createDial(cfg: LineConfig): Dial {
   return { slots: new Array(cfg.dial.nests).fill(null), phase: 'dwell', turn: 0, jobs: { load: null, label: null, inspect: null, eject: null }, results: [], nextUid: 1, roll: cfg.faults.labelRoll };
@@ -70,7 +72,7 @@ export function stepDial(p: PlantState, cfg: LineConfig, rng: RngState, dt: numb
       if (wants[op] === 'wait') busy = true;
       if (wants[op] === true) {
         d.jobs[op] = { left: time[op], from: p.t };
-        if (op === 'load') p.feeders.find((f) => f.id === def.feeder)!.items.shift();
+        if (op === 'load' && p.feeders.find((f) => f.id === def.feeder)!.items.shift()!.odd) d.jobs[op].odd = true;
         busy = true;
       }
     } else if (job !== 'done') {
@@ -79,7 +81,7 @@ export function stepDial(p: PlantState, cfg: LineConfig, rng: RngState, dt: numb
       if (op === 'label' && !rollReady) continue;
       job.left -= scales[op] ? dt * p.speed : dt;
       if (job.left <= 0) {
-        finish(p, cfg, rng, op, job.from);
+        finish(p, cfg, rng, op, job.from, job.odd);
         d.jobs[op] = 'done';
       }
     }
@@ -88,15 +90,15 @@ export function stepDial(p: PlantState, cfg: LineConfig, rng: RngState, dt: numb
   d.phase = 'index';
   d.turn = def.index;
   // Now and then the dial jams on the turn and waits for the operator.
-  if (cfg.faults.enabled && random(rng) < cfg.faults.dialJamPerIndex) raise(p, cfg, rng, 'dialJam');
+  if (cfg.faults.enabled && random(rng) < cfg.faults.dialJamPerIndex * dirtRisk(p, cfg, zones(cfg).dial)) raise(p, cfg, rng, 'dialJam');
 }
 
-function finish(p: PlantState, cfg: LineConfig, rng: RngState, op: DialOp, from: number): void {
+function finish(p: PlantState, cfg: LineConfig, rng: RngState, op: DialOp, from: number, odd?: boolean): void {
   const d = p.dial;
   const pos = cfg.dial.positions;
   switch (op) {
     case 'load': {
-      const part: DialPart = { uid: d.nextUid++, sr: null, print: null, ok: null, label: null, quality: null, inspected: false };
+      const part: DialPart = { uid: d.nextUid++, sr: null, print: null, ok: null, label: null, quality: null, inspected: false, ...(odd ? { odd } : {}) };
       d.slots[pos.load] = part;
       d.results.push({ op, uid: part.uid, from, to: p.t });
       return;

@@ -1,11 +1,12 @@
 // Where the operators are when nothing calls: the swivel chairs with a desk of computers behind them,
-// and the test bench at the end wall; and the cart they put the finished trays on (positions from
-// src/sim/floor.ts).
+// and the test bench at the end wall; the cart they put the finished trays on; and the rack with the kits for
+// cleaning and servicing the machines (positions from src/sim/floor.ts).
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { LINE } from '../sim/config';
-import { BENCH, CHAIRS, DESK, SIT } from '../sim/floor';
+import { BENCH, CHAIRS, DESK, KITS, RACK, SIT } from '../sim/floor';
 import type { Frame, PersonFrame } from '../sim/protocol';
+import type { Job } from '../sim/upkeep';
 import { lerp, mat } from './build';
 import { backdrop } from './contact';
 import { contactPatch } from './hall';
@@ -50,6 +51,50 @@ export function trayPile(max = LINE.trays.room): { group: THREE.Group; show: (n:
   };
   show(0);
   return { group, show };
+}
+
+const bucketBlue = mat(0x2c6da0, { roughness: 0.42, metalness: 0 });
+const clothBlue = mat(0x6f9fc4, { roughness: 0.95, metalness: 0 });
+const bottle = mat(0xe8ebe8, { roughness: 0.35, metalness: 0 });
+const toolRed = mat(0xb03026, { roughness: 0.38, metalness: 0.1 });
+const black = mat(0x24282a, { roughness: 0.5, metalness: 0 });
+const metal = mat(0xb4babc, { roughness: 0.3, metalness: 0.9 });
+
+/** Height of a kit's handle above its underside. */
+export const KIT_HANDLE = { clean: 0.37, service: 0.27 } as const;
+
+/** The cleaning kit (a bucket with a spray bottle and cloths) or the toolbox. Origin under it, its handle along z. */
+export function kitModel(job: Job): THREE.Group {
+  const g = new THREE.Group();
+  if (job === 'clean') {
+    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.105, 0.24, 28, 1, true), bucketBlue);
+    bucket.position.y = 0.12;
+    bucket.material.side = THREE.DoubleSide;
+    g.add(bucket);
+    round(g, 0, 0.006, 0, 0.105, 0.012, bucketBlue, 28);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.137, 0.006, 8, 32).rotateX(Math.PI / 2), bucketBlue);
+    rim.position.y = 0.24;
+    g.add(rim);
+    const bail = new THREE.Mesh(new THREE.TorusGeometry(0.137, 0.003, 6, 24, Math.PI).rotateY(Math.PI / 2), metal);
+    bail.position.y = 0.232;
+    g.add(bail);
+    round(g, 0, KIT_HANDLE.clean, 0, 0.011, 0.09, black, 12).rotation.x = Math.PI / 2;
+    round(g, 0.05, 0.19, 0.04, 0.033, 0.18, bottle, 16);
+    block(g, 0.05, 0.3, 0.04, 0.022, 0.05, 0.022, black);
+    block(g, 0.072, 0.316, 0.04, 0.05, 0.018, 0.018, black);
+    for (const [x, z, t] of [[-0.05, 0.03, 0.2], [-0.03, -0.06, -0.3], [0.03, -0.05, 0.5]]) block(g, x, 0.232, z, 0.09, 0.034, 0.06, clothBlue).rotation.set(t, t * 2, 0.15);
+  } else {
+    block(g, 0, 0.085, 0, 0.2, 0.17, 0.42, toolRed);
+    block(g, 0, 0.176, 0, 0.206, 0.014, 0.426, black);
+    block(g, 0, 0.2, 0, 0.14, 0.034, 0.38, toolRed);
+    for (const z of [-0.1, 0.1]) {
+      block(g, 0, 0.238, z, 0.018, 0.05, 0.018, black);
+      block(g, 0.104, 0.165, z * 1.3, 0.008, 0.04, 0.03, metal);
+    }
+    round(g, 0, KIT_HANDLE.service, 0, 0.012, 0.22, black, 12).rotation.x = Math.PI / 2;
+  }
+  batch(g);
+  return g;
 }
 
 /** The stainless trolley for the finished trays. Origin on the floor in its middle, pushed toward +x. */
@@ -164,12 +209,15 @@ export class FurnitureView {
   /** The part of each chair that swivels. */
   private readonly seats: THREE.Group[] = [];
   private readonly cart = new CartView();
+  /** The kits in their places on the rack. */
+  private readonly kits: Record<Job, THREE.Group> = { clean: kitModel('clean'), service: kitModel('service') };
 
   constructor() {
     const g = new THREE.Group();
     for (const c of CHAIRS) this.chair(g, c.x, -c.y);
     this.desk(g);
     this.bench(g);
+    this.rack(g);
     batch(g);
     this.group.add(g, this.cart.group);
   }
@@ -225,6 +273,26 @@ export class FurnitureView {
     block(g, DESK.back + 0.2, DESK.top + 0.06, -(CHAIRS[1].y + CHAIRS[2].y) / 2, 0.28, 0.012, 0.2, paper);
   }
 
+  /** A wire rack for the kits, with the stock of cloths and bottles below. */
+  private rack(g: THREE.Group): void {
+    const d = RACK.front - RACK.back;
+    const len = RACK.to - RACK.from;
+    const x = (RACK.from + RACK.to) / 2;
+    const z = -(RACK.front + RACK.back) / 2;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) round(g, x + sx * (len / 2 - 0.02), 0.5, z + sz * (d / 2 - 0.02), 0.013, 1, steel, 12);
+    for (const y of [0.16, RACK.top - 0.012]) {
+      block(g, x, y, z, len, 0.02, d, steel);
+      for (const sz of [-1, 1]) block(g, x, y - 0.018, z + sz * (d / 2 - 0.02), len - 0.04, 0.016, 0.01, trim);
+    }
+    for (const [dx, w, h, m] of [[-0.45, 0.34, 0.26, paper], [-0.05, 0.3, 0.2, cabinet], [0.36, 0.36, 0.3, laminate]] as const) block(g, x + dx, 0.17 + h / 2, z, w, h, d - 0.1, m);
+    contactPatch(this.group, x, 0.003, z, len + 0.25, d + 0.25);
+    for (const job of ['clean', 'service'] as const) {
+      this.kits[job].position.set(KITS[job].x, RACK.top, z);
+      this.kits[job].rotation.y = job === 'service' ? Math.PI / 2 : 0.4;
+      this.group.add(this.kits[job]);
+    }
+  }
+
   private bench(g: THREE.Group): void {
     const w = BENCH.front - BENCH.back;
     const x = (BENCH.front + BENCH.back) / 2;
@@ -266,6 +334,7 @@ export class FurnitureView {
   update({ a, b, alpha }: { a: Frame; b: Frame; alpha: number }): void {
     this.cart.update(a.cart, b.cart, alpha);
     const people: readonly PersonFrame[] = b.people;
+    for (const job of ['clean', 'service'] as const) this.kits[job].visible = !people.some((p) => p.kit === job);
     CHAIRS.forEach((c, i) => {
       const p = people.find((q) => q.sit > 0 && Math.hypot(q.x - SIT.back * Math.cos(q.heading) - c.x, q.y - SIT.back * Math.sin(q.heading) - c.y) < 0.2);
       this.seats[i].rotation.y = p ? p.heading : 0;

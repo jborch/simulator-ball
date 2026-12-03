@@ -10,14 +10,17 @@
 //
 // They are also called, when nothing has stopped for it, to look at a station (incidents.ts) and to
 // collect the finished trays. Those go onto a cart, which someone wheels out through the airlock when
-// it is full and brings back empty.
+// it is full and brings back empty. And when the crew isn't busy, one of them cleans or services a
+// machine that is due for it (upkeep.ts): they fetch the kit for it from the rack first, and put it back after.
 import type { LineConfig } from './config';
-import { AIRLOCK, BENCH_PLACES, CART, CHAIRS, DOOR, HANDOVER, SIT, type Spot, pathLength, route } from './floor';
+import { AIRLOCK, BENCH_PLACES, CART, CHAIRS, DOOR, HANDOVER, KITS, SIT, type Spot, pathLength, route } from './floor';
 import { GUARD_DOORS, type Leaf, standAt, zones } from './guards';
 import { doorAt, incidentCall, movingAt, noticeAt } from './incidents';
+import { leaveDoor } from './oddities';
 import { type RngState, random, uniform } from './rng';
 import { trackLength } from './track';
 import { type AlarmId, type PlantState, SHIFTS, type Shift, type SimState } from './types';
+import { type Job, kitFor, orderDue, upkeepCall } from './upkeep';
 
 type Range = [number, number];
 
@@ -40,13 +43,15 @@ export interface Style {
   errand: number;
   /** Machines they stop and look at on a round. */
   stops: Range;
+  /** How dirty and how worn (0..1) they let a machine get before they clean or service it. */
+  due: Record<Job, number>;
 }
 
-/** How each shift works. */
+/** How each shift works. (The day shift services early and lets the dirt wait, the night shift does it the other way round.) */
 export const STYLE: Record<Shift, Style> = {
-  day: { seated: [120, 300], computer: 0.9, react: [5, 15], round: 0.2, bench: 0.45, errand: 0.35, stops: [0, 1] },
-  evening: { seated: [60, 150], computer: 0.5, react: [3, 9], round: 0.6, bench: 0.3, errand: 0.1, stops: [0, 2] },
-  night: { seated: [15, 45], computer: 0.2, react: [1, 4], round: 0.95, bench: 0.05, errand: 0, stops: [2, 5] },
+  day: { seated: [120, 300], computer: 0.9, react: [5, 15], round: 0.2, bench: 0.45, errand: 0.35, stops: [0, 1], due: { clean: 0.85, service: 0.6 } },
+  evening: { seated: [60, 150], computer: 0.5, react: [3, 9], round: 0.6, bench: 0.3, errand: 0.1, stops: [0, 2], due: { clean: 0.7, service: 0.75 } },
+  night: { seated: [15, 45], computer: 0.2, react: [1, 4], round: 0.95, bench: 0.05, errand: 0, stops: [2, 5], due: { clean: 0.55, service: 0.9 } },
 };
 
 /** The shift working at a local time (ms, as if it were UTC). */
@@ -71,7 +76,7 @@ interface AtDoor {
 }
 
 export interface Call extends AtDoor {
-  /** The robot, feeder or alarm that has stopped, 'jam-<mover>', 'incident-<id>', 'check-<door>' or 'trays'. */
+  /** The robot, feeder or alarm that has stopped, 'jam-<mover>', 'incident-<id>', 'check-<door>', 'clean-<door>', 'service-<door>' or 'trays'. */
   id: string;
   /** Something has stopped: it goes before the rest. */
   stop: boolean;
@@ -88,11 +93,13 @@ type Goal =
   | { type: 'bench'; place: number }
   /** At the cart: to put the trays they carry on it, to fetch it and wheel it out, or to put it back. */
   | { type: 'cart'; job: 'load' | 'fetch' | 'park' }
+  /** At the rack: to take a kit for a call, or (without one) to put it back. */
+  | { type: 'kit'; kit: Job; call?: string }
   /** Out through the airlock: home, or on an errand and back later. */
   | { type: 'exit' | 'errand'; slot: number };
 
 /** What someone does where they are, for drawing: `door` is at a guard door that is moving. */
-export type Act = 'none' | 'read' | 'type' | 'door' | 'work' | 'carry' | 'push';
+export type Act = 'none' | 'read' | 'type' | 'door' | 'work' | 'wipe' | 'carry' | 'push';
 
 export interface Person {
   /** Who it is: the same people work the same shift every day (1–3 day, 4–6 evening, 7–8 night). */
@@ -129,6 +136,8 @@ export interface Person {
   /** Trays they carry, and whether they push the cart. */
   carry: number;
   push: boolean;
+  /** The kit they have with them. */
+  kit: Job | null;
 }
 
 export interface PeopleState {
@@ -174,6 +183,10 @@ const PATIENCE = 45;
 /** Putting the trays on the cart (s), and how many it takes to wheel it out. */
 const LOAD_TIME = 4;
 const CART_FULL = 18;
+/** Taking a kit off the rack, or putting it back (s). */
+const KIT_TIME = 1.5;
+/** Someone cleaning or servicing a machine breaks off when a stop has waited this long (s): nobody else can go. */
+const BREAK_OFF = 10;
 /** Place in the airlock of whoever wheels the cart out (the others are AIRLOCK's). */
 const CART_SLOT = AIRLOCK.length;
 
@@ -206,7 +219,7 @@ const origin = (p: Person): Spot => (p.sit > 0 ? chairFront(chairOf(p)) : p);
 function person(rng: RngState, id: number, shift: Shift, at: Spot, goal: Goal, duty: Person['duty']): Person {
   return {
     id, shift, duty, x: at.x, y: at.y, heading: 0, v: 0, walked: 0, sit: 0, act: 'none', goal, path: [],
-    wait: 0, idle: 0, until: 0, computer: false, stops: [], dir: 1, held: 0, pace: uniform(rng, 1.05, 1.3), carry: 0, push: false,
+    wait: 0, idle: 0, until: 0, computer: false, stops: [], dir: 1, held: 0, pace: uniform(rng, 1.05, 1.3), carry: 0, push: false, kit: null,
   };
 }
 
@@ -251,6 +264,9 @@ export function calls(p: PlantState, cfg: LineConfig): Call[] {
     add(incidentCall(x), x.seen, x.kind === 'jam', x.kind === 'jam' || s === null ? undefined : here(doorAt(cfg, s)) && here(doorAt(cfg, stopsAt(s))));
   }
   for (const c of p.checks) add(`check-${c.door}`, c, false);
+  p.upkeep.machines.forEach((m, door) => {
+    if (m.job) add(upkeepCall(m.job, door), { door, leaf: door % 2 ? 1 : -1 }, false);
+  });
   if (p.trayLine.waiting >= cfg.trays.callAt) add('trays', z.collect, false);
   return out;
 }
@@ -294,6 +310,8 @@ function goalSpot(g: Goal): Spot {
       return g.slot === CART_SLOT ? CART.inAirlock : AIRLOCK[g.slot];
     case 'cart':
       return CART.stand;
+    case 'kit':
+      return KITS[g.kit];
     default:
       return { x: g.x, y: g.y };
   }
@@ -308,6 +326,7 @@ function goalHeading(g: Goal): number {
     case 'bench':
       return Math.PI;
     case 'cart':
+    case 'kit':
       return -Math.PI / 2;
     case 'exit':
     case 'errand':
@@ -325,17 +344,18 @@ function send(p: Person, goal: Goal, wait = 0, dir?: 1 | -1, lap = false): void 
   p.stops = [];
 }
 
-/** Back to a chair, or to stand by if they are all taken (which they are only during a handover). */
+/** Back to a chair, or to stand by if they are all taken (which they are only during a handover). A kit goes back first. */
 function rest(s: PeopleState, p: Person, wait = 0, dir?: 1 | -1): void {
+  if (p.kit) return send(p, { type: 'kit', kit: p.kit }, wait, dir);
   const chair = freeChair(s);
   send(p, chair === null ? { type: 'handover', spot: freeSpot(s) } : { type: 'seat', chair }, wait, dir);
   p.until = uniform(s.rng, ...STYLE[p.shift].seated);
   p.computer = random(s.rng) < STYLE[p.shift].computer;
 }
 
-/** Someone may go out for a while: one at a time, and never the last one in the hall. */
+/** Someone may go out for a while: one at a time, and never the last one in the hall who isn't cleaning or servicing a machine. */
 function mayGoOut(s: PeopleState, p: Person): boolean {
-  const others = s.list.filter((q) => q !== p && q.duty === 'on' && q.goal.type !== 'errand').length;
+  const others = s.list.filter((q) => q !== p && q.duty === 'on' && q.goal.type !== 'errand' && q.goal.type !== 'kit' && !q.kit).length;
   return others > 0 && !s.out.length && !s.entering.length && !s.list.some((q) => goingOut(q.goal) || q.push);
 }
 
@@ -508,16 +528,57 @@ function stepCart(s: PeopleState, p: Person, dt: number): void {
   else send(p, { type: 'handover', spot: freeSpot(s) });
 }
 
+/** Someone at the rack, or on the way there. */
+function stepKit(s: PeopleState, p: Person, up: Call[], dt: number): void {
+  const g = p.goal;
+  if (g.type !== 'kit') return;
+  const call = up.find((c) => c.id === g.call);
+  const back = () => (p.duty === 'on' ? rest(s, p) : send(p, { type: 'handover', spot: freeSpot(s) }));
+  // Not needed any more, or they are going home.
+  if (!p.kit && (!call || p.duty === 'leaving')) return back();
+  if (!there(p) || Math.abs(wrapAngle(p.heading - goalHeading(g))) > 0.03) return;
+  p.idle += dt;
+  if (p.idle < KIT_TIME) return;
+  if (p.kit) {
+    p.kit = null;
+    return back();
+  }
+  // (Once whoever is at that door has left it.)
+  if (s.list.some((q) => q.goal.type === 'call' && q.goal.door === call!.door)) return;
+  p.kit = g.kit;
+  send(p, { type: 'call', ...call! });
+}
+
+/** They can go to the next stop at once. */
+const spare = (p: Person) => p.duty === 'on' && !p.kit && (p.goal.type === 'seat' || p.goal.type === 'bench' || p.goal.type === 'look');
+
+/**
+ * With planned maintenance on, the crew sees to what is due: one machine at a time, when nothing else
+ * waits and someone stays free for the next stop. While the line stands still it costs nothing, so
+ * then they do what is due soon.
+ */
+function planUpkeep(s: PeopleState, p: PlantState, cfg: LineConfig, up: Call[]): void {
+  const { machines, planned } = p.upkeep;
+  if (!planned || !cfg.faults.enabled || s.handover !== null || machines.some((m) => m.job)) return;
+  if (up.some((c) => !s.list.some((q) => q.goal.type === 'call' && q.goal.id === c.id))) return;
+  if (s.list.filter(spare).length < 2) return;
+  const k = p.beltSpeed === 0 || up.some((c) => c.stop) ? cfg.upkeep.early : 1;
+  const { due } = STYLE[s.shift];
+  orderDue(p, cfg, { clean: due.clean * k, service: due.service * k });
+}
+
 /** Sends people to calls, home, or back to their chairs. */
 function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void {
   const isUp = (id: string) => up.some((c) => c.id === id);
-  const taken = (id: string) => s.list.some((p) => p.goal.type === 'call' && p.goal.id === id);
+  const taken = (id: string) => s.list.some((p) => (p.goal.type === 'call' && p.goal.id === id) || (p.goal.type === 'kit' && p.goal.call === id));
+  /** They have what it takes: the kit for it, or their hands free. */
+  const equipped = (p: Person, c: Call) => (kitFor(c.id) ? p.kit === kitFor(c.id) : c.id !== 'trays' || !p.kit);
   s.queue = s.queue.filter((q) => isUp(q.id));
   for (const q of s.queue) q.waited += dt;
   for (const c of up) if (!s.queue.some((q) => q.id === c.id)) s.queue.push({ id: c.id, waited: 0 });
   // What has stopped goes first, then the oldest.
   const waiting = () => {
-    const w = s.queue.filter((q) => !taken(q.id)).map((q) => ({ call: up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE }));
+    const w = s.queue.filter((q) => !taken(q.id)).map((q) => ({ call: up.find((c) => c.id === q.id)!, late: q.waited > PATIENCE && !kitFor(q.id), waited: q.waited }));
     return [...w.filter((x) => x.call.stop), ...w.filter((x) => !x.call.stop)];
   };
   /** On the way to something that can wait, or waiting outside the door for it to come by. */
@@ -540,7 +601,14 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
       stepCart(s, p, dt);
       continue;
     }
-    if (p.goal.type === 'call' && isUp(p.goal.id)) {
+    if (p.goal.type === 'kit') {
+      stepKit(s, p, up, dt);
+      continue;
+    }
+    // Cleaning can wait: a stop behind the same door goes first, and one that nobody else has gone to.
+    const { goal: at } = p;
+    const breakOff = at.type === 'call' && kitFor(at.id) && waiting().some(({ call: c, waited }) => c.stop && (c.door === at.door ? there(p) : waited > BREAK_OFF && p.duty === 'on'));
+    if (p.goal.type === 'call' && isUp(p.goal.id) && !breakOff) {
       if (p.goal.id !== 'trays') p.idle = 0;
       continue;
     }
@@ -555,7 +623,9 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
         if (plant.guards[goal.door].k === 0) send(p, { type: 'cart', job: 'load' });
         continue;
       }
-      const mine = p.duty === 'leaving' ? [] : waiting().filter((w) => !claimed(w.call, p));
+      const all = waiting();
+      const urgent = all.some((w) => w.call.stop);
+      const mine = p.duty === 'leaving' ? [] : all.filter((w) => !claimed(w.call, p) && equipped(p, w.call) && (w.call.stop || !urgent));
       const next = (mine.find((w) => w.late) ?? mine.find((w) => w.call.door === goal.door))?.call;
       if (next && next.door === goal.door && next.leaf === goal.leaf && next.comesBy === undefined) {
         makeRoom(next, p);
@@ -578,6 +648,10 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
       send(p, { type: 'cart', job: 'park' });
       continue;
     }
+    if (p.duty === 'leaving' && p.kit) {
+      send(p, { type: 'kit', kit: p.kit });
+      continue;
+    }
     if (p.duty === 'leaving' && p.goal.type === 'errand') p.goal = { type: 'exit', slot: p.goal.slot };
     if (p.duty === 'leaving' && p.goal.type !== 'exit') {
       const slot = freeSlot(s);
@@ -587,20 +661,31 @@ function assign(s: PeopleState, plant: PlantState, up: Call[], dt: number): void
     }
     // From the handover to a chair, once those going home are out of the way.
     if (p.duty === 'on' && p.goal.type === 'handover' && !s.list.some((q) => q.goal.type === 'exit' && q.y < 5.7) && freeChair(s) !== null) rest(s, p);
-    if (p.duty === 'on') carryOn(s, p, up.length === 0, dt);
+    if (p.duty === 'on') carryOn(s, p, up.every((c) => kitFor(c.id)), dt);
   }
   fillAirlock(s);
   for (const { call } of waiting()) {
     if (claimed(call)) continue;
+    // Only whoever has the kit for it already, if anyone does; else someone fetches it.
+    const kit = kitFor(call.id);
+    const holder = kit && s.list.find((p) => p.kit === kit);
+    if (kit && !holder && s.list.some((p) => p.goal.type === 'kit' && p.goal.kit === kit)) continue;
     const free = s.list.filter((p) => {
+      if (kit ? (holder ? p !== holder : p.kit) : !equipped(p, call)) return false;
+      if (p.goal.type === 'kit' && !(p.kit && p.kit === kit) && !call.stop) return false;
       if (p.duty !== 'on' || p.goal.type === 'cart' || p.push || p.carry > 0 || (goingOut(p.goal) && inAirlock(p))) return false;
       return p.goal.type !== 'call' || canTurn(p, call) || (plant.guards[p.goal.door].k === 0 && !isUp(p.goal.id));
     });
-    if (!free.length) break;
+    if (!free.length) {
+      if (kit || call.id === 'trays') continue;
+      break;
+    }
     const p = free.map((q) => ({ q, t: arrival(q, call) })).reduce((a, b) => (b.t < a.t ? b : a)).q;
-    makeRoom(call, p);
+    // What they do on their own waits until someone stays free for the next stop.
+    if (kit && plant.upkeep.machines[call.door].planned && !s.list.some((q) => q !== p && spare(q))) continue;
+    if (!kit || holder) makeRoom(call, p);
     const busy = p.sit > 0 ? p.computer : p.goal.type === 'bench' && there(p);
-    send(p, { type: 'call', ...call }, busy ? uniform(s.rng, ...STYLE[p.shift].react) : p.sit > 0 ? uniform(s.rng, ...NOTICE) : 0);
+    send(p, kit && !holder ? { type: 'kit', kit, call: call.id } : { type: 'call', ...call }, busy ? uniform(s.rng, ...STYLE[p.shift].react) : p.sit > 0 ? uniform(s.rng, ...NOTICE) : 0);
   }
 }
 
@@ -728,19 +813,25 @@ function stepGuards(s: PeopleState, plant: PlantState, cfg: LineConfig, up: Call
     const call = goal && up.find((c) => c.id === goal.id);
     const open = !!p && !!call && Math.abs(wrapAngle(p.heading - goalHeading(goal))) < 0.03 && (g.k === 0 ? call.comesBy !== false : g.leaf === goal.leaf);
     if (open && g.k === 0) g.leaf = goal.leaf;
+    if (!open && g.k === 1 && g.call) {
+      leaveDoor(plant, cfg, door, g.leaf, g.call);
+      delete g.call;
+    }
     g.k = Math.min(1, Math.max(0, g.k + (open ? dt : -dt) / GUARD_TIME));
     if (open && call.comesBy !== undefined) plant.beltHeld = true;
     if (open && g.k === 1) {
       plant.attended.push(goal.id);
+      g.call = goal.id;
       if (goal.id === 'trays') {
         p.idle += dt;
         if (p.idle >= cfg.trays.collect) {
           p.carry = plant.trayLine.waiting;
           plant.trayLine.waiting = 0;
+          plant.trayLine.odd = [];
         }
       }
     }
-    if (p) p.act = g.k === 1 && open ? 'work' : g.k > 0 ? 'door' : 'read';
+    if (p) p.act = g.k === 1 && open ? (kitFor(goal!.id) === 'clean' ? 'wipe' : 'work') : g.k > 0 ? 'door' : 'read';
   });
 }
 
@@ -748,6 +839,7 @@ function stepActs(s: PeopleState): void {
   for (const p of s.list) {
     const g = p.goal;
     if (p.push) p.act = 'push';
+    else if (g.type === 'kit') p.act = there(p) ? 'work' : 'none';
     else if (p.carry > 0 && g.type === 'cart') p.act = there(p) ? 'work' : 'carry';
     else if (p.path.length > 0 && p.sit === 0) p.act = 'none';
     else if (p.sit > 0) p.act = p.sit === 1 && Math.abs(wrapAngle(p.heading - Math.PI)) < 0.2 ? 'type' : 'read';
@@ -761,6 +853,7 @@ export function stepPeople(s: PeopleState, p: PlantState, cfg: LineConfig, shift
   const up = calls(p, cfg).filter((c) => c.id !== 'trays' || cart || s.list.some((q) => q.goal.type === 'call' && q.goal.id === 'trays'));
   for (const q of s.list) if (q.goal.type === 'look' && there(q)) noticeAt(p, cfg, q.goal.door);
   stepShift(s, shift, dt);
+  planUpkeep(s, p, cfg, up);
   assign(s, p, up, dt);
   for (const q of s.list) move(s, q, dt);
   stepDoor(s, dt);

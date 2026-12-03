@@ -77,6 +77,7 @@ export class IncidentsView {
     const obj = this.item(inc, () => {
       const a = new AssemblyView(this.cfg, this.models);
       a.show(parts);
+      a.setOdd(!!inc.odd);
       const g = new THREE.Group();
       // The pen's axis (y) turned to lie along the group's x, centred on its length.
       a.root.rotation.z = -Math.PI / 2;

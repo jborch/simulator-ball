@@ -507,6 +507,15 @@ export class StockInstances {
     }
     this.group.userData.product = true;
   }
+  /** Tints some of the copies' parts in the material called `name`: `by` multiplies its colour. */
+  tint(name: string, by: THREE.Color, which: readonly number[]): void {
+    const plain = new THREE.Color(1, 1, 1);
+    for (const mesh of this.meshes) {
+      if ((mesh.material as THREE.Material).name !== name) continue;
+      for (let i = 0; i < mesh.instanceMatrix.count; i++) mesh.setColorAt(i, which.includes(i) ? by : plain);
+      mesh.instanceColor!.needsUpdate = true;
+    }
+  }
   count(n: number): void {
     this.group.visible = n > 0;
     for (const mesh of this.meshes) mesh.count = n;

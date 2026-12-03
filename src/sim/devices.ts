@@ -1,9 +1,12 @@
 // Bowl feeders with their linear tracks (and EM10's inline check), plus the random-failure
 // helpers shared with the robots.
 import type { FeederDef, LineConfig } from './config';
+import { zones } from './guards';
 import { wear } from './incidents';
+import { oddHousing } from './oddities';
 import { type RngState, normal, random, uniform } from './rng';
 import type { Feeder, FeederItem, PlantState } from './types';
+import { dirtRisk } from './upkeep';
 
 /** Operating seconds until the next random fault, exponentially distributed around the MTBF. */
 export function nextFailure(rng: RngState, mtbf: number): number {
@@ -53,10 +56,11 @@ export function stepFeeder(p: PlantState, f: Feeder, def: FeederDef, cfg: LineCo
   const last = f.items.at(-1);
   if (f.nextIn <= 0 && (last === undefined || last.x <= def.track - def.pitch)) {
     const q = inline ? cfg.quality[inline.inspect.key] : null;
-    f.items.push({ x: def.track, uid: f.nextUid++, truth: q ? normal(rng, q.mean, q.sd) : null, measured: false, sr: null, eject: false });
+    const odd = def.part === 'housing' && oddHousing(p);
+    f.items.push({ x: def.track, uid: f.nextUid++, truth: q ? normal(rng, q.mean, q.sd) : null, measured: false, sr: null, eject: false, ...(odd ? { odd } : {}) });
     f.fed++;
     // Parts riding up on the track hold back the ones behind them.
     f.nextIn = def.interval * uniform(rng, 0.6, 1.4) * (1 + 0.6 * wear(p, 'crookedPart', f.id));
-    if (cfg.faults.enabled && random(rng) < cfg.faults.feederJamPerPart) f.jam = repairTime(rng, cfg.faults.feederRepair);
+    if (cfg.faults.enabled && random(rng) < cfg.faults.feederJamPerPart * dirtRisk(p, cfg, zones(cfg).feeders[f.id].door)) f.jam = repairTime(rng, cfg.faults.feederRepair);
   }
 }

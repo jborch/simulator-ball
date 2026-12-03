@@ -3,8 +3,10 @@
 import type { ReporterStatus } from '../catchai/reporter';
 import type { PartType } from './config';
 import type { IncidentKind } from './incidents';
+import type { OddityKind } from './oddities';
 import type { Act } from './people';
 import type { AlarmId, Batch, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
+import type { Job } from './upkeep';
 
 export type Command =
   | { type: 'start' }
@@ -30,6 +32,12 @@ export type Command =
   | { type: 'check'; station: string }
   /** Whether visible incidents also happen by themselves. */
   | { type: 'incidents'; natural: boolean }
+  /** Starts something that looks odd but leads to nothing (oddities.ts), in view of a station's camera or any; and whether they come about by themselves. */
+  | { type: 'oddity'; kind: OddityKind; station?: string }
+  | { type: 'oddities'; natural: boolean }
+  /** Has the machine behind a guard door ("DOOR3") cleaned or serviced (upkeep.ts); and whether the operators do it on their own when it is due. */
+  | { type: 'maintain'; door: string; job: Job }
+  | { type: 'maintenance'; planned: boolean }
   /** Changes the surroundings: the shift, the lighting, or a new scene seed (camera mounts, wear). */
   | { type: 'scene'; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode']; seed?: number };
 
@@ -44,6 +52,8 @@ export interface MoverFrame {
   mark: string | null;
   laps: number;
   lastLap: number | null;
+  /** Its pen's housing is of an odd batch (oddities.ts). */
+  odd?: boolean;
 }
 
 export interface RobotFrame {
@@ -55,6 +65,8 @@ export interface RobotFrame {
   holding: PartType[] | null;
   /** What is printed on the held housing or pen, if anything. */
   label: string | null;
+  /** It holds a housing of an odd batch, or a pen with one. */
+  odd?: boolean;
 }
 
 export interface StationFrame {
@@ -85,10 +97,22 @@ export interface IncidentFrame {
   s?: number;
   offset?: number;
   parts?: PartType[];
+  odd?: boolean;
   part?: PartType;
   a?: number;
   r?: number;
   angle: number;
+}
+
+/** Something that looks odd (see Oddity in oddities.ts). */
+export interface OddityFrame {
+  id: number;
+  kind: OddityKind;
+  station: string;
+  door: number;
+  leaf: number;
+  spot?: number;
+  look: number;
 }
 
 /** An operator (see Person in people.ts): feet and heading in plan coordinates. */
@@ -105,6 +129,9 @@ export interface PersonFrame {
   act: Act;
   /** Finished trays in their hands. */
   carry: number;
+  /** The kit they have with them, and whether it stands on the floor beside them. */
+  kit: Job | null;
+  down: boolean;
 }
 
 export interface Frame {
@@ -118,6 +145,11 @@ export interface Frame {
   incidents: IncidentFrame[];
   /** How many incidents have led to a stop, how many were put right before they did, and whether they happen by themselves. */
   incidentStats: { stops: number; averted: number; natural: boolean };
+  oddities: OddityFrame[];
+  /** How many times someone was sent to look for nothing, and whether oddities come about by themselves. */
+  oddityStats: { needless: number; natural: boolean };
+  /** The machines in the order of their doors: how dirty and worn each is, and what is being done (or is to be done) about it. */
+  upkeep: { planned: boolean; machines: { dirt: number; wear: number; job: Job | null; left: number }[] };
   /** Loop position of the belt's splice. */
   splice: number;
   epochMs: number;
@@ -127,14 +159,15 @@ export interface Frame {
   beltSpeed: number;
   movers: MoverFrame[];
   stations: StationFrame[];
-  feeders: { id: string; items: number[]; jam: number }[];
+  /** `odd`: which of the items are housings of an odd batch. */
+  feeders: { id: string; items: number[]; jam: number; odd?: number[] }[];
   /** EM13: what it's doing, and 0..1 through turning and measuring the current part. */
   orienter: { phase: Orienter['phase']; progress: number };
   /**
    * Housing dial: each position's housing (0 none, 1 loaded, 2 labelled, 3 checked OK, 4 NOK)
-   * and the label printed on it, 0..1 through an index turn, and which positions are working.
+   * (`odd`: those of an odd batch) and the label printed on it, 0..1 through an index turn, and which positions are working.
    */
-  dial: { slots: number[]; labels: (string | null)[]; turn: number; roll: number; active: { load: boolean; label: boolean; inspect: boolean; eject: boolean } };
+  dial: { odd: number[]; slots: number[]; labels: (string | null)[]; turn: number; roll: number; active: { load: boolean; label: boolean; inspect: boolean; eject: boolean } };
   /** Seconds of work left on each alarm (dial, label roll, orienter, destacker, belt), 0 when clear. */
   alarms: Record<AlarmId, number>;
   /** What the operators are working on (see Call in people.ts); other stops wait for one. */
@@ -151,9 +184,10 @@ export interface Frame {
   /**
    * Tray being filled, the trays on the conveyor ([position, pens, state 0 moving, 1 being checked
    * by EM61, 2 good, 3 rejected]), how many good ones have come off it and how many of those are
-   * still on the outfeed stack, and how many went into the reject rack.
+   * still on the outfeed stack, and how many went into the reject rack. `odd`: the pockets with a
+   * housing of an odd batch, in the tray being filled, those on the conveyor and the top one of the stack.
    */
-  tray: { count: number; changing: number; line: [number, number, number][]; stacked: number; waiting: number; rejected: number; stack: number };
+  tray: { odd: number[]; lineOdd: number[][]; topOdd: number[]; count: number; changing: number; line: [number, number, number][]; stacked: number; waiting: number; rejected: number; stack: number };
   batch: Batch | null;
   /** Applies to the next batch. */
   batchSettings: { size: number; autoNext: boolean };

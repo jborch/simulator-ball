@@ -10,6 +10,7 @@ import { emit, now, subProcessId } from './machine';
 import { evaluate } from './records';
 import { type RngState, normal } from './rng';
 import type { Distribution, Orienter, PlantState, SimState } from './types';
+import { dirtRisk } from './upkeep';
 
 export function createOrienter(): Orienter {
   return { item: null, phase: 'idle', mechLeft: 0, fixedLeft: 0, start: 0, nextFault: null, result: null, pass: null };
@@ -29,7 +30,7 @@ export function stepOrienter(p: PlantState, cfg: LineConfig, rng: RngState, dt: 
   // (Drawn only with faults on, so a run without faults keeps its random sequence.)
   if (cfg.faults.enabled && o.nextFault === null) o.nextFault = nextFailure(rng, cfg.faults.orienterMtbf);
   if (cfg.faults.enabled && o.phase !== 'idle' && o.nextFault !== null) {
-    o.nextFault -= dt;
+    o.nextFault -= dt * dirtRisk(p, cfg, zones(cfg).orienter);
     if (o.nextFault <= 0) {
       o.nextFault = nextFailure(rng, cfg.faults.orienterMtbf);
       raise(p, cfg, rng, 'orienter');

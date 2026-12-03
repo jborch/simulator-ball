@@ -16,7 +16,8 @@ const r3 = (x: number) => Math.round(x * 1e3) / 1e3;
 function robotFrame(r: Robot): RobotFrame {
   const held = r.holding;
   const label = held?.kind === 'pen' ? held.load.mark || null : held?.kind === 'part' ? (held.label ?? null) : null;
-  return { a: mm(r.a), r: mm(r.r), z: mm(r.z), phase: r.phase, holding: held ? (held.kind === 'pen' ? [...held.load.parts] : [...held.parts]) : null, label };
+  const odd = held?.kind === 'pen' ? held.load.odd : held?.odd;
+  return { a: mm(r.a), r: mm(r.r), z: mm(r.z), phase: r.phase, holding: held ? (held.kind === 'pen' ? [...held.load.parts] : [...held.parts]) : null, label, ...(odd ? { odd } : {}) };
 }
 
 /** 0..1 through the camera's current cycle, or null when it isn't inspecting. */
@@ -36,12 +37,16 @@ function orienterProgress(cfg: LineConfig, o: Orienter): number {
   return o.phase === 'idle' ? 0 : 1;
 }
 
+/** Which of them are of an odd batch. */
+const oddOnes = (list: readonly ({ odd?: boolean } | null)[]) => list.flatMap((x, i) => (x?.odd ? [i] : []));
+
 /** The dial's housings by position, with what is printed on them, and what each position is doing. */
 function dialFrame(cfg: LineConfig, d: Dial, still: boolean): Frame['dial'] {
   const state = (x: Dial['slots'][number]) => (!x ? 0 : x.ok === false ? 4 : x.inspected ? 3 : x.label ? 2 : 1);
   const running = (op: keyof Dial['jobs']) => !still && d.jobs[op] !== null && d.jobs[op] !== 'done';
   return {
     slots: d.slots.map(state),
+    odd: oddOnes(d.slots),
     labels: d.slots.map((x) => x?.label ?? null),
     turn: d.phase === 'index' ? 1 - Math.max(0, d.turn) / cfg.dial.index : 0,
     roll: d.roll,
@@ -108,6 +113,8 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       sit: r3(p.sit),
       act: p.act,
       carry: p.carry,
+      kit: p.kit,
+      down: p.kit !== null && p.goal.type === 'call' && p.path.length === 0,
     })),
     door: r3(s.people.door),
     cart: cartFrame(s),
@@ -119,6 +126,9 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       angle: r3(rest.angle),
     })),
     incidentStats: { stops: plant.incidents.stops, averted: plant.incidents.averted, natural: plant.incidents.natural },
+    oddities: plant.oddities.list.map(({ id, kind, station, door, leaf, spot, look }) => ({ id, kind, station, door, leaf, ...(spot !== undefined ? { spot } : {}), look: r3(look) })),
+    oddityStats: { needless: plant.oddities.needless, natural: plant.oddities.natural },
+    upkeep: { planned: plant.upkeep.planned, machines: plant.upkeep.machines.map((m) => ({ dirt: r3(m.dirt), wear: r3(m.wear), job: m.job, left: Math.ceil(m.left) })) },
     splice: mm(plant.splice),
     epochMs: s.epochMs,
     machine: plc.machine,
@@ -135,9 +145,10 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
       mark: m.load?.mark || null,
       laps: m.laps,
       lastLap: m.lastLap === null ? null : Math.round(m.lastLap * 100) / 100,
+      ...(m.load?.odd ? { odd: true } : {}),
     })),
     stations,
-    feeders: plant.feeders.map((f) => ({ id: f.id, items: f.items.map((it) => mm(it.x)), jam: f.jam })),
+    feeders: plant.feeders.map((f) => ({ id: f.id, items: f.items.map((it) => mm(it.x)), jam: f.jam, ...(f.items.some((it) => it.odd) ? { odd: oddOnes(f.items) } : {}) })),
     orienter: { phase: plant.orienter.phase, progress: orienterProgress(cfg, plant.orienter) },
     dial: dialFrame(cfg, plant.dial, plant.guards[zone.dial].k > 0),
     alarms: { ...plant.alarms },
@@ -146,6 +157,9 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     distribution: { items: plant.distribution.items.map((it) => mm(it.x)), cups: plant.distribution.cups.map((c) => (c.full ? 1 : c.filling > 0 ? 2 : 0)) },
     cartridges: cartridgeFrame(cfg, plant.cartridges),
     tray: {
+      odd: [...plant.tray.odd],
+      lineOdd: plant.trayLine.trays.map((t) => [...t.odd]),
+      topOdd: [...(plant.trayLine.odd.at(-1) ?? [])],
       count: plant.tray.count,
       changing: plant.tray.changing,
       // Trays on the conveyor: [position, pens, state 0 moving, 1 being checked, 2 good, 3 rejected].

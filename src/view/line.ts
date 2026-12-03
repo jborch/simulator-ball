@@ -21,6 +21,7 @@ import { StationView } from './station';
 import { CartridgeCellView, HousingDialView, SpringBaseLineView } from './sublines';
 import { buildBases } from './bases';
 import { EnclosureView } from './enclosure';
+import { OdditiesView } from './oddities';
 import { batch, block, finish, hardware, profile, round } from './hardware';
 import { beltTexture } from './textures';
 import { OpenSplice, wearOf } from './wear';
@@ -33,6 +34,7 @@ export class LineView {
   private readonly dial: HousingDialView;
   private readonly cartridges: CartridgeCellView;
   private readonly enclosure = new EnclosureView();
+  private readonly oddities: OdditiesView;
   private readonly beltTex: THREE.Texture;
   private beltTravel = 0;
   private spliceAt = 0;
@@ -54,6 +56,8 @@ export class LineView {
       this.group.add(sv.group);
       return sv;
     });
+    this.oddities = new OdditiesView(cfg, this.enclosure, this.stations);
+    this.group.add(this.oddities.group);
     this.springBases = new SpringBaseLineView(cfg, models);
     this.group.add(this.springBases.group);
     this.dial = new HousingDialView(cfg, models);
@@ -227,5 +231,6 @@ export class LineView {
     this.springBases.update(sample.a, sample.t);
     this.dial.update(sample.a, sample.t);
     this.cartridges.update(sample.a, f, sample.alpha);
+    this.oddities.update(sample.a);
   }
 }

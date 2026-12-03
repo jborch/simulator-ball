@@ -77,7 +77,7 @@ function leaf(w: number, h: number, sign: number, out: number): THREE.Group {
 }
 
 interface Door {
-  leaves: { group: THREE.Group; home: number; slide: number; half: number }[];
+  leaves: { group: THREE.Group; home: number; slide: number; half: number; width: number }[];
   lamp: THREE.MeshStandardMaterial;
 }
 
@@ -156,7 +156,7 @@ export class EnclosureView {
       group.position.set(home, (SILL + HEAD) / 2, z + half * TRACK);
       group.name = `${d.id} ${half}`;
       this.group.add(group);
-      return { group, home, slide: -half * (clear - w), half };
+      return { group, home, slide: -half * (clear - w), half, width: w };
     });
     return { leaves, lamp };
   }
@@ -212,6 +212,11 @@ export class EnclosureView {
         const from = dir < 0 ? Math.min(...row) : Math.max(...row);
         sheet(Math.min(from, dir * END_BAY.x), Math.max(from, dir * END_BAY.x), 0, s * END_BAY.y);
       }
+  }
+
+  /** One half of a guard door, to put something on it (its middle is the origin). */
+  leaf(door: number, half: number): { group: THREE.Group; width: number } {
+    return this.doors[door].leaves.find((l) => l.half === half)!;
   }
 
   /** `guards`: how far each door is open (see Frame.guards). */

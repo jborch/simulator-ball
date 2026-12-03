@@ -14,6 +14,8 @@ import { type RngState, normal, random, uniform } from './rng';
 import { createRobot, stepRobot, toolClear } from './robot';
 import { createDial, stepDial } from './dial';
 import { GUARD_DOORS, zones } from './guards';
+import { createOddities } from './oddities';
+import { createUpkeep, stepUpkeep } from './upkeep';
 import { createIncidents, dragOf, isStuck, penSpace, stepIncidents } from './incidents';
 import { createDistribution, createOrienter, stepDistribution, stepOrienter } from './sublines';
 import { copyTag, emptyTag } from './tags';
@@ -108,11 +110,13 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     feeders: cfg.feeders.map(createFeeder),
     scrap: {},
     cartridges: createCartridgeCell(cfg),
-    tray: { count: 0, sr: null, changing: 0, discharge: false, stack: cfg.faults.trayStack },
+    tray: { count: 0, odd: [], sr: null, changing: 0, discharge: false, stack: cfg.faults.trayStack },
     trayLine: createTrayLine(),
     traysOut: 0,
     pensOut: 0,
     incidents: createIncidents(rng.seed),
+    oddities: createOddities(rng.seed),
+    upkeep: createUpkeep(rng.seed, cfg),
   };
 }
 
@@ -135,6 +139,7 @@ export function stepPlant(p: PlantState, cfg: LineConfig, rng: RngState, dt: num
   p.splice = (p.splice + p.beltSpeed * dt) % L;
 
   moveMovers(p, cfg, L, dt);
+  stepUpkeep(p, cfg, dt);
   stepIncidents(p, cfg, dt);
   stepRepairs(p, cfg, rng, dt);
   if (p.estop) return;

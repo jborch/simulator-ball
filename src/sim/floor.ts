@@ -58,6 +58,13 @@ export const CART = {
   from: { x: DOOR.x, y: DOOR.wall + 1.62 } as Spot,
 } as const;
 
+/**
+ * The rack where the cleaning kit (cloths, spray, a bucket) and the service kit (a toolbox) stand, by the
+ * end of the aisle, and where people stand to take one (facing -y).
+ */
+export const RACK = { front: -3.86, back: -4.26, from: -7.35, to: -6.0, top: 0.82 } as const;
+export const KITS: Record<'clean' | 'service', Spot> = { clean: { x: -6.3, y: -3.35 }, service: { x: -7.1, y: -3.35 } };
+
 /** Walkways: from the airlock door past the chairs, to the test bench, and the aisle round the line. */
 const NODES = {
   door: { x: DOOR.x, y: DOOR.wall },

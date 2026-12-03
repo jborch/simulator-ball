@@ -30,7 +30,10 @@
 //   SCENE_SEED        camera mounts and mover wear (default: new each run)
 //   SCENE_SHIFT       clock, day, evening or night (default clock: by the server's local time)
 //   SCENE_LIGHTING    shift, day, evening, night or dim (default shift: follows the shift)
-//   INCIDENT_LOG      append each visible incident's start and end to this file (JSON lines)
+//   INCIDENTS         off: no early signs of a stop come about by themselves (default on)
+//   ODDITIES          off: nor anything that looks odd but is harmless (default on; see src/sim/oddities.ts)
+//   MAINTENANCE       off: the operators don't clean or service the machines on their own (default on; see src/sim/upkeep.ts)
+//   INCIDENT_LOG      append each visible incident's and oddity's start and end to this file (JSON lines)
 //   MEDIAMTX_PATH     MediaMTX binary (default: vendor/mediamtx, fetched on npm install)
 //   FFMPEG_PATH       ffmpeg binary (default: the one from the ffmpeg-static package)
 import { existsSync } from 'node:fs';
@@ -80,11 +83,15 @@ function choice<T extends string>(name: string, allowed: T[]): T | undefined {
 const shift = choice<SceneState['shiftMode']>('SCENE_SHIFT', ['clock', ...SHIFTS]);
 const lighting = choice<SceneState['lightingMode']>('SCENE_LIGHTING', ['shift', ...LIGHTINGS]);
 const incidents = choice('INCIDENTS', ['on', 'off']) !== 'off';
+const oddities = choice('ODDITIES', ['on', 'off']) !== 'off';
+const maintenance = choice('MAINTENANCE', ['on', 'off']) !== 'off';
 const incidentLog = env.INCIDENT_LOG ? path.resolve(env.INCIDENT_LOG) : null;
 const host = new LineHost({
   catchai: { url: catchaiUrl, apiKey, noAuth, enabled: !!apiKey || noAuth, timeOffsetHours },
   scene: { seed: sceneSeed, shift, lighting },
   incidents,
+  oddities,
+  maintenance,
   onIncident: incidentLog ? (r) => appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`)) : undefined,
   log,
 });

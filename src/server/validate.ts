@@ -2,6 +2,8 @@
 // the protocol exactly is dropped, so a bad or hostile client can't crash the host.
 import { ACCEPTS } from '../sim/commands';
 import { INCIDENT_KINDS, type IncidentKind } from '../sim/incidents';
+import { GUARD_DOORS } from '../sim/guards';
+import { ODDITY_KINDS, type OddityKind } from '../sim/oddities';
 import type { Command, ToHost } from '../sim/protocol';
 import { LIGHTINGS, type SceneState, SHIFTS } from '../sim/types';
 
@@ -62,6 +64,17 @@ function parseCommand(c: unknown): Command | null {
       return typeof c.natural === 'boolean' ? { type: 'incidents', natural: c.natural } : null;
     case 'check':
       return typeof c.station === 'string' && c.station.length <= MAX_TARGET ? { type: 'check', station: c.station } : null;
+    case 'oddity':
+      if (!(ODDITY_KINDS as readonly unknown[]).includes(c.kind)) return null;
+      if (c.station !== undefined && (typeof c.station !== 'string' || c.station.length > MAX_TARGET)) return null;
+      return { type: 'oddity', kind: c.kind as OddityKind, ...(c.station ? { station: c.station as string } : {}) };
+    case 'oddities':
+      return typeof c.natural === 'boolean' ? { type: 'oddities', natural: c.natural } : null;
+    case 'maintain':
+      if (!GUARD_DOORS.some((d) => d.id === c.door) || (c.job !== 'clean' && c.job !== 'service')) return null;
+      return { type: 'maintain', door: c.door as string, job: c.job };
+    case 'maintenance':
+      return typeof c.planned === 'boolean' ? { type: 'maintenance', planned: c.planned } : null;
     case 'scene': {
       if (c.lighting !== undefined && c.lighting !== 'shift' && !(LIGHTINGS as unknown[]).includes(c.lighting)) return null;
       if (c.shift !== undefined && c.shift !== 'clock' && !(SHIFTS as unknown[]).includes(c.shift)) return null;
@@ -74,6 +87,6 @@ function parseCommand(c: unknown): Command | null {
       };
     }
     default:
-      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'incidents' | 'check' | 'scene'> };
+      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'incidents' | 'check' | 'oddity' | 'oddities' | 'maintain' | 'maintenance' | 'scene'> };
   }
 }

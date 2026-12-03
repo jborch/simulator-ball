@@ -52,6 +52,7 @@ export function createPlc(cfg: LineConfig): PlcState {
     stuck: [],
     misses: 0,
     doors: GUARD_DOORS.map(() => null),
+    jobs: GUARD_DOORS.map(() => null),
   };
 }
 
@@ -66,6 +67,7 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
   scanFaults(s, cfg, dt);
   scanAlarms(s, cfg);
   scanDoors(s, cfg);
+  scanUpkeep(s, cfg);
   if (plant.estop) return;
   scanSublines(s, cfg);
   scanDial(s, cfg);
@@ -205,6 +207,21 @@ function scanDoors(s: SimState, cfg: LineConfig): void {
     s.plc.doors[i] = open ? s.plant.t : null;
     const message = open ? `${def.name}: guard door opened` : `${def.name}: guard door closed after ${Math.round(s.plant.t - since!)} s`;
     emit(s, { kind: 'door', device: doorDeviceId(cfg, def), open, message, logged: now(s) });
+  });
+}
+
+/** Reports cleaning and service: the operators log it at the machine when they begin and when they are done. */
+function scanUpkeep(s: SimState, cfg: LineConfig): void {
+  const TEXT = { clean: ['cleaningStarted', 'cleaningDone', 'cleaning'], service: ['serviceStarted', 'serviceDone', 'service'] } as const;
+  s.plant.upkeep.machines.forEach((m, i) => {
+    const before = s.plc.jobs[i];
+    const working = m.job && m.left < m.total ? m.job : null;
+    if (working === before) return;
+    s.plc.jobs[i] = working;
+    const def = GUARD_DOORS[i];
+    for (const [job, k] of [[before, 1], [working, 0]] as const) {
+      if (job) emit(s, { kind: 'station', process: doorDeviceId(cfg, def), code: TEXT[job][k], message: `${def.name}: ${TEXT[job][2]} ${k ? 'done' : 'started'}`, logged: now(s) });
+    }
   });
 }
 

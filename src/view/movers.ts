@@ -7,7 +7,7 @@ import { batch } from './hardware';
 import type { Models } from './models';
 import { hash01 } from './scene';
 import { carrierWear, dataMatrixTexture, numberTexture } from './textures';
-import { varyMoulding } from './finishes';
+import { showShade, varyMoulding } from './finishes';
 
 /**
  * A housing, origin at its base (as fed and as picked). Call `showLabel` to show the label EM31
@@ -94,6 +94,11 @@ export class AssemblyView {
     this.mark = mark;
     showLabel(this.pen, mark);
   }
+
+  /** Its housing is of an odd batch. */
+  setOdd(odd: boolean): void {
+    showShade(this.pen, odd);
+  }
 }
 
 /** Whatever a robot gripper holds, held by its top at the gripper tip (origin = tip). */
@@ -124,8 +129,8 @@ export class HeldView {
   }
 
   /** `label`: what is printed on the held housing or pen, if anything. */
-  show(parts: PartType[] | null, label: string | null = null): void {
-    const key = parts ? `${parts.join(',')}|${label ?? ''}` : '';
+  show(parts: PartType[] | null, label: string | null = null, odd = false): void {
+    const key = parts ? `${parts.join(',')}|${label ?? ''}|${odd}` : '';
     if (key === this.key) return;
     this.key = key;
     const has = (p: PartType) => !!parts?.includes(p);
@@ -138,6 +143,8 @@ export class HeldView {
     } else if (has('housing')) {
       showLabel(this.housing, label);
     }
+    this.assembly.setOdd(odd);
+    showShade(this.housing, odd);
     this.spring.visible = !isPen && has('spring');
     this.springBase.visible = !isPen && has('springBase');
     this.cartridge.visible = !isPen && has('cartridge');
@@ -287,6 +294,7 @@ export class MoverView {
     for (const led of this.leds) led.material = LED[f.status];
     this.assembly.show(look?.hide ? f.parts.filter((x) => !look.hide!.includes(x)) : f.parts);
     this.assembly.setMark(look?.hide?.includes('housing') ? null : f.mark);
+    this.assembly.setOdd(!!f.odd);
     // Leaning along the belt (as the station cameras, looking across it, see best), pivoting on
     // the fixture seat.
     this.assembly.root.rotation.z = look?.tilt ?? 0;

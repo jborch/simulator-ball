@@ -6,8 +6,11 @@ import { repairTime } from './devices';
 import { checkStation, injectIncident } from './incidents';
 import { emit, now, setMachine, startBatch } from './machine';
 import { updateScene } from './people';
+import { GUARD_DOORS } from './guards';
+import { injectOddity } from './oddities';
 import type { Command } from './protocol';
 import type { MachineState, SimState } from './types';
+import { order } from './upkeep';
 
 const ALL: MachineState[] = ['Stopped', 'Starting', 'Execute', 'Completing', 'Complete', 'Stopping', 'Holding', 'Held', 'Aborted'];
 
@@ -28,6 +31,10 @@ export const ACCEPTS: Record<Command['type'], MachineState[]> = {
   incident: ALL,
   incidents: ALL,
   check: ALL,
+  oddity: ALL,
+  oddities: ALL,
+  maintain: ALL,
+  maintenance: ALL,
   scene: ALL,
 };
 
@@ -45,6 +52,10 @@ function label(cmd: Command): string {
       return 'end batch';
     case 'check':
       return `have a look at ${cmd.station}`;
+    case 'maintain':
+      return `${cmd.job} ${cmd.door}`;
+    case 'maintenance':
+      return `planned maintenance ${cmd.planned ? 'on' : 'off'}`;
     default:
       return cmd.type;
   }
@@ -105,6 +116,18 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
       case 'check':
         accepted = checkStation(s.plant, cfg, cmd.station);
         break;
+      case 'oddity':
+        accepted = injectOddity(s.plant, cfg, cmd.kind, cmd.station) !== null;
+        break;
+      case 'oddities':
+        s.plant.oddities.natural = cmd.natural;
+        break;
+      case 'maintain':
+        accepted = order(s.plant, cfg, GUARD_DOORS.findIndex((d) => d.id === cmd.door), cmd.job);
+        break;
+      case 'maintenance':
+        s.plant.upkeep.planned = cmd.planned;
+        break;
       case 'scene':
         if (cmd.shift) s.scene.shiftMode = cmd.shift;
         if (cmd.lighting) s.scene.lightingMode = cmd.lighting;
@@ -113,8 +136,8 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
         break;
     }
   }
-  // Incidents and the scene are invisible to the line's sensors and its MES: no event (the host logs them).
-  if (cmd.type === 'incident' || cmd.type === 'incidents' || cmd.type === 'scene') return accepted;
+  // Incidents, oddities and the scene are invisible to the line's sensors and its MES: no event (the host logs them).
+  if (['incident', 'incidents', 'oddity', 'oddities', 'scene'].includes(cmd.type)) return accepted;
   emit(s, { kind: 'command', command: label(cmd), origin, accepted, logged: now(s) });
   return accepted;
 }

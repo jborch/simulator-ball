@@ -76,6 +76,14 @@
       </section>
       <h3 title="The robots behind an open guard door stand still">Guard doors</h3>
       <section id="doors"></section>
+      <h3 title="Dirt and wear make stops more likely. Everything behind the door stands still while a machine is cleaned or serviced">Cleaning and service</h3>
+      <section id="upkeep">
+        <table>
+          <thead><tr><th>Machine</th><th>Dirt</th><th>Wear</th><th></th></tr></thead>
+          <tbody id="upkeep-rows"></tbody>
+        </table>
+        <label class="chk" title="The operators then do it on their own, each shift in its own way"><input type="checkbox" id="upkeep-planned" /> The operators do it when it is due</label>
+      </section>
       <h3>Faults</h3>
       <section id="faults">
         <select id="fault-target"></select>
@@ -103,9 +111,13 @@
         </div>
         <div class="row">
           <label class="chk" title="They then also happen by themselves now and then"><input type="checkbox" id="incident-natural" /> Also by themselves</label>
+          <label class="chk" title="What only looks odd then also comes about by itself"><input type="checkbox" id="oddity-natural" /> Harmless ones too</label>
         </div>
         <div class="row">
           <span id="incident-info" class="muted"></span>
+        </div>
+        <div class="row">
+          <span id="oddity-info" class="muted"></span>
         </div>
         <div class="row">
           <select id="scene-lighting" aria-label="Lighting"></select>

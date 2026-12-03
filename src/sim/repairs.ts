@@ -6,6 +6,7 @@ import { nextFailure } from './devices';
 import { repaired, stepCare } from './incidents';
 import type { RngState } from './rng';
 import type { AlarmId, PlantState } from './types';
+import { workOnMachines } from './upkeep';
 
 /**
  * The operators at work. It goes on whether or not the line runs, also during an E-stop (what they
@@ -40,4 +41,5 @@ export function stepRepairs(p: PlantState, cfg: LineConfig, rng: RngState, dt: n
     p.alarms[id] = left;
   }
   stepCare(p, dt);
+  workOnMachines(p, cfg, dt);
 }

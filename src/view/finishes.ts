@@ -114,6 +114,34 @@ export function refinish(root: THREE.Object3D): void {
   });
 }
 
+/** A batch of housings moulded in a slightly different shade (src/sim/oddities.ts): times the usual colour. */
+export const ODD_TINT = new THREE.Color().setRGB(1.9, 1.22, 0.92, THREE.LinearSRGBColorSpace);
+const shaded = new Map<THREE.Material, THREE.Material>();
+
+/** Shows a housing (or a finished pen) in the odd shade, or its own. */
+export function showShade(root: THREE.Object3D, odd: boolean): void {
+  if (!!root.userData.odd === odd) return;
+  root.userData.odd = odd;
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    if (!odd) {
+      if (mesh.userData.plain) mesh.material = mesh.userData.plain as THREE.Material;
+      return;
+    }
+    if (mesh.material.name !== 'HousingBlue') return;
+    const own = mesh.material as THREE.MeshStandardMaterial;
+    let m = shaded.get(own) as THREE.MeshStandardMaterial | undefined;
+    if (!m) {
+      m = own.clone();
+      m.color.multiply(ODD_TINT);
+      shaded.set(own, m);
+    }
+    mesh.userData.plain = own;
+    mesh.material = m;
+  });
+}
+
 /**
  * Pen bodies come from several mouldings: a few shared variants of the blue, a shade lighter or
  * darker and a touch more or less glossy, handed out in turn to each housing made.
