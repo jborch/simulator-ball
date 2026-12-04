@@ -3,7 +3,7 @@
 import type { LineConfig } from './config';
 import { raise } from './alarms';
 import { repairTime } from './devices';
-import { checkStation, injectIncident } from './incidents';
+import { injectIncident } from './incidents';
 import { emit, now, setMachine, startBatch } from './machine';
 import { updateScene } from './people';
 import { GUARD_DOORS } from './guards';
@@ -11,6 +11,7 @@ import { injectOddity } from './oddities';
 import type { Command } from './protocol';
 import type { MachineState, SimState } from './types';
 import { order } from './upkeep';
+import { cancelWarning, raiseWarning } from './warnings';
 
 const ALL: MachineState[] = ['Stopped', 'Starting', 'Execute', 'Completing', 'Complete', 'Stopping', 'Holding', 'Held', 'Aborted'];
 
@@ -30,7 +31,8 @@ export const ACCEPTS: Record<Command['type'], MachineState[]> = {
   // Things that happen to the line whatever the machine is doing.
   incident: ALL,
   incidents: ALL,
-  check: ALL,
+  warn: ALL,
+  cancelWarning: ALL,
   oddity: ALL,
   oddities: ALL,
   maintain: ALL,
@@ -50,8 +52,6 @@ function label(cmd: Command): string {
       return `inject fault on ${cmd.target}`;
     case 'endBatch':
       return 'end batch';
-    case 'check':
-      return `have a look at ${cmd.station}`;
     case 'maintain':
       return `${cmd.job} ${cmd.door}`;
     case 'maintenance':
@@ -113,8 +113,11 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
       case 'incidents':
         s.plant.incidents.natural = cmd.natural;
         break;
-      case 'check':
-        accepted = checkStation(s.plant, cfg, cmd.station);
+      case 'warn':
+        accepted = raiseWarning(s.plant, cfg, { ...cmd, command: cmd.command }) !== null;
+        break;
+      case 'cancelWarning':
+        accepted = cancelWarning(s.plant, cmd.id);
         break;
       case 'oddity':
         accepted = injectOddity(s.plant, cfg, cmd.kind, cmd.station) !== null;
@@ -137,7 +140,8 @@ export function applyCommand(s: SimState, cfg: LineConfig, cmd: Command, origin:
     }
   }
   // Incidents, oddities and the scene are invisible to the line's sensors and its MES: no event (the host logs them).
-  if (['incident', 'incidents', 'oddity', 'oddities', 'scene'].includes(cmd.type)) return accepted;
+  // Warnings have events of their own.
+  if (['incident', 'incidents', 'oddity', 'oddities', 'scene', 'warn', 'cancelWarning'].includes(cmd.type)) return accepted;
   emit(s, { kind: 'command', command: label(cmd), origin, accepted, logged: now(s) });
   return accepted;
 }

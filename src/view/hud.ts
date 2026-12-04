@@ -3,12 +3,13 @@ import { ACCEPTS, SUBLINE_FAULTS, overloadTargets } from '../sim/commands';
 import type { ReporterStatus } from '../catchai/reporter';
 import type { ConnectionState } from '../sim/client';
 import { describeCatchAi } from './catchaiStatus';
-import type { Command, Frame } from '../sim/protocol';
+import type { Command, Frame, WarningFrame } from '../sim/protocol';
 import { GRADUAL_KINDS, INCIDENT_TEXT, type IncidentKind, LEADS_TO, SUDDEN_KINDS, isGradual } from '../sim/incidents';
-import { GUARD_DOORS } from '../sim/guards';
+import { GUARD_DOORS, HMIS } from '../sim/guards';
 import { ODDITY_KINDS, ODDITY_TEXT, type OddityKind } from '../sim/oddities';
 import type { Job } from '../sim/upkeep';
 import { SHIFT } from '../sim/people';
+import { WARNING_COMMANDS, type WarningCommand, places } from '../sim/warnings';
 import { LIGHTINGS, type SceneState, SHIFTS, type SimEvent } from '../sim/types';
 import { CAMERAS } from './cameras';
 
@@ -67,6 +68,8 @@ export class Hud {
   private snap: { force: number[]; displacement: number[]; item: number } | null = null;
   private readonly snapVerdicts = new Map<number, { result: string; reason?: string; peak?: number; position?: number }>();
   private frames = 0;
+  /** The warnings as last drawn. */
+  private warningsShown = '';
 
   constructor(
     private readonly cfg: LineConfig,
@@ -103,8 +106,17 @@ export class Hud {
     const kindChanged = () => ($<HTMLSelectElement>('#incident-time').disabled = !isGradual($<HTMLSelectElement>('#incident-kind').value as IncidentKind));
     $('#incident-kind').addEventListener('change', kindChanged);
     kindChanged();
-    $('#check-cam').innerHTML = CAMERAS.map((c) => `<option value="${c.mount.station}">${c.name}</option>`).join('');
-    $('#check-send').addEventListener('click', () => this.send({ type: 'check', station: $<HTMLSelectElement>('#check-cam').value }));
+    $('#warn-station').innerHTML = places(cfg).map((x) => `<option value="${x.id}">${x.id} ${x.name}</option>`).join('');
+    $('#warn-command').innerHTML = WARNING_COMMANDS.map((c) => `<option value="${c}">${c[0].toUpperCase()}${c.slice(1)}</option>`).join('');
+    $('#warn-send').addEventListener('click', () => {
+      const message = $<HTMLInputElement>('#warn-message').value.trim();
+      this.send({ type: 'warn', command: $<HTMLSelectElement>('#warn-command').value as WarningCommand, station: $<HTMLSelectElement>('#warn-station').value, ...(message ? { message } : {}) });
+      $<HTMLInputElement>('#warn-message').value = '';
+    });
+    $('#warnings').addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).dataset.cancel;
+      if (id) this.send({ type: 'cancelWarning', id: Number(id) });
+    });
     $<HTMLInputElement>('#incident-natural').addEventListener('change', (e) => this.send({ type: 'incidents', natural: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>('#oddity-natural').addEventListener('change', (e) => this.send({ type: 'oddities', natural: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>('#upkeep-planned').addEventListener('change', (e) => this.send({ type: 'maintenance', planned: (e.target as HTMLInputElement).checked }));
@@ -229,6 +241,26 @@ export class Hud {
     });
   }
 
+  /** The video system's warnings: those that are open, newest first, then how the last ones ended. */
+  private updateWarnings(f: Frame): void {
+    const { list, count, lamps } = f.warnings;
+    $('#warning-info').textContent = `${count.fixed} right · ${count.nothingFound} for nothing · ${count.stopped} too late`;
+    lamps.forEach((x, i) => ($(`#hmi-${i}`).dataset.lamp = x));
+    const key = JSON.stringify(list);
+    if (key === this.warningsShown) return;
+    this.warningsShown = key;
+    const state = (w: WarningFrame) =>
+      w.state === 'raised' ? `waits at ${HMIS[w.hmi].id}` : w.state === 'accepted' ? 'being seen to' : w.state === 'done' ? 'to be answered' : { fixed: 'fixed', nothingFound: 'nothing found', stopped: 'too late', cancelled: 'withdrawn' }[w.result!];
+    $('#warnings').innerHTML = [...list]
+      .sort((a, b) => Number(a.state === 'closed') - Number(b.state === 'closed') || b.id - a.id)
+      .map(
+        (w) =>
+          `<div class="warning" data-state="${w.state}" data-result="${w.result ?? ''}"><b>${w.command === 'clean' ? 'Clean' : 'Check'} ${esc(w.station)}</b> <span>${state(w)}</span>` +
+          `${w.state === 'raised' ? `<button data-cancel="${w.id}">Withdraw</button>` : ''}${w.note || w.message ? `<small>${esc(w.note || w.message)}</small>` : ''}</div>`,
+      )
+      .join('');
+  }
+
   update(f: Frame): void {
     const lighting = $<HTMLSelectElement>('#scene-lighting');
     if (document.activeElement !== lighting) lighting.value = f.scene.lightingMode;
@@ -241,9 +273,10 @@ export class Hud {
     const { stops, averted, natural } = f.incidentStats;
     $('#incident-info').textContent = `${f.incidents.length} now · ${stops} led to a stop · ${averted} put right in time`;
     $<HTMLInputElement>('#incident-natural').checked = natural;
-    $('#oddity-info').textContent = `${f.oddities.length} harmless now · ${f.oddityStats.needless} looked at for nothing`;
+    $('#oddity-info').textContent = `${f.oddities.length} harmless now`;
     $<HTMLInputElement>('#oddity-natural').checked = f.oddityStats.natural;
     this.updateUpkeep(f);
+    this.updateWarnings(f);
     const machine = $('#machine');
     machine.textContent = f.machine;
     machine.dataset.state = f.machine;

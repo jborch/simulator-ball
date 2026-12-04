@@ -8,7 +8,7 @@ const frame = (t: number, s: number): Frame => ({
   people: [],
   door: 0,
   cart: null,
-  incidents: [], oddities: [], oddityStats: { needless: 0, natural: true }, upkeep: { planned: true, machines: [] },
+  incidents: [], oddities: [], oddityStats: { natural: true }, warnings: { lamps: [], list: [], count: { fixed: 0, nothingFound: 0, stopped: 0, cancelled: 0 } }, upkeep: { planned: true, machines: [] },
   incidentStats: { stops: 0, averted: 0, natural: true },
   splice: 0,
   epochMs: 0,

@@ -16,6 +16,7 @@ import { createDial, stepDial } from './dial';
 import { GUARD_DOORS, zones } from './guards';
 import { createOddities } from './oddities';
 import { createUpkeep, stepUpkeep } from './upkeep';
+import { createWarnings } from './warnings';
 import { createIncidents, dragOf, isStuck, penSpace, stepIncidents } from './incidents';
 import { createDistribution, createOrienter, stepDistribution, stepOrienter } from './sublines';
 import { copyTag, emptyTag } from './tags';
@@ -97,7 +98,6 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     alarms: createAlarms(),
     attended: [],
     guards: GUARD_DOORS.map(() => ({ k: 0, leaf: 1 as const })),
-    checks: [],
     beltHeld: false,
     splice: 0,
     // Reject bins of the loop stations, and the chutes of the sub-line inspections.
@@ -117,6 +117,7 @@ export function createPlant(cfg: LineConfig, rng: RngState): PlantState {
     incidents: createIncidents(rng.seed),
     oddities: createOddities(rng.seed),
     upkeep: createUpkeep(rng.seed, cfg),
+    warnings: createWarnings(rng.seed),
   };
 }
 

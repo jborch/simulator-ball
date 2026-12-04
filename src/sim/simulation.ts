@@ -7,6 +7,7 @@ import type { IncidentChange } from './incidents';
 import { type OddityChange, stepOddities } from './oddities';
 import type { Command, Frame } from './protocol';
 import { createPeople, shiftAt, stepPeople, updateScene } from './people';
+import { stepWarnings } from './warnings';
 import type { SceneState, SimEvent, SimState } from './types';
 
 export interface SimOptions {
@@ -85,6 +86,7 @@ export class Simulation {
   private stepHall(dt: number): void {
     updateScene(this.state);
     stepPeople(this.state.people, this.state.plant, this.cfg, this.state.scene.shift, dt);
+    stepWarnings(this.state.plant, this.cfg, dt);
     stepOddities(this.state.plant, this.cfg, dt);
   }
 

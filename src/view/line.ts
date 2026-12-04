@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
 import type { Frame } from '../sim/protocol';
+import { HMIS } from '../sim/guards';
 import { forward, pose, trackLength } from '../sim/track';
 import { BELT_Y, BELT_W, M, RIB, lerp, mat, side, v3 } from './build';
 
@@ -21,6 +22,7 @@ import { StationView } from './station';
 import { CartridgeCellView, HousingDialView, SpringBaseLineView } from './sublines';
 import { buildBases } from './bases';
 import { EnclosureView } from './enclosure';
+import { HmiView } from './hmi';
 import { OdditiesView } from './oddities';
 import { batch, block, finish, hardware, profile, round } from './hardware';
 import { beltTexture } from './textures';
@@ -34,6 +36,7 @@ export class LineView {
   private readonly dial: HousingDialView;
   private readonly cartridges: CartridgeCellView;
   private readonly enclosure = new EnclosureView();
+  private readonly hmis = HMIS.map((h, i) => new HmiView(h, i));
   private readonly oddities: OdditiesView;
   private readonly beltTex: THREE.Texture;
   private beltTravel = 0;
@@ -48,7 +51,7 @@ export class LineView {
     models: Models,
   ) {
     this.L = trackLength(cfg.track);
-    this.group.add(buildBases(cfg), this.enclosure.group);
+    this.group.add(buildBases(cfg), this.enclosure.group, ...this.hmis.map((h) => h.group));
     this.beltTex = beltTexture();
     this.buildBelt();
     this.stations = cfg.stations.map((d) => {
@@ -232,5 +235,6 @@ export class LineView {
     this.dial.update(sample.a, sample.t);
     this.cartridges.update(sample.a, f, sample.alpha);
     this.oddities.update(sample.a);
+    for (const h of this.hmis) h.update(sample.a, sample.t);
   }
 }

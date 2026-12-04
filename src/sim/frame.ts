@@ -1,10 +1,11 @@
 // Builds the compact per-frame view of the state that clients render (~30 Hz).
 import type { LineConfig } from './config';
 import { CART } from './floor';
-import { zones } from './guards';
+import { HMIS, zones } from './guards';
 import type { Frame, RobotFrame, StationFrame } from './protocol';
 import { tubSize } from './cartridges';
 import type { CartridgeCell, Dial, Orienter, PlantState, PlantStation, Robot, SimState } from './types';
+import { lamp } from './warnings';
 
 /**
  * Positions go out to 0.1 mm and speeds to 1 mm/s: far finer than anyone can see, and it keeps
@@ -81,6 +82,18 @@ function cartFrame(s: SimState): Frame['cart'] {
   return { x: r3(at.x + CART.ahead * Math.cos(at.heading)), y: r3(at.y + CART.ahead * Math.sin(at.heading)), heading: r3(at.heading), trays: cart.trays };
 }
 
+/** Closed warnings that go out with the open ones. */
+const RECENT_WARNINGS = 4;
+
+function warningsFrame(p: PlantState): Frame['warnings'] {
+  const { list, closed, count } = p.warnings;
+  return {
+    lamps: HMIS.map((_, hmi) => lamp(p, hmi)),
+    list: [...closed.slice(-RECENT_WARNINGS), ...list].map(({ id, command, station, hmi, message, state, result, note, t }) => ({ id, command, station, hmi, message, state, result: state === 'closed' ? result : null, note: state === 'closed' ? note : '', t: r3(t) })),
+    count: { ...count },
+  };
+}
+
 export function buildFrame(s: SimState, cfg: LineConfig): Frame {
   const { plant, plc, mes } = s;
   const zone = zones(cfg);
@@ -127,7 +140,8 @@ export function buildFrame(s: SimState, cfg: LineConfig): Frame {
     })),
     incidentStats: { stops: plant.incidents.stops, averted: plant.incidents.averted, natural: plant.incidents.natural },
     oddities: plant.oddities.list.map(({ id, kind, station, door, leaf, spot, look }) => ({ id, kind, station, door, leaf, ...(spot !== undefined ? { spot } : {}), look: r3(look) })),
-    oddityStats: { needless: plant.oddities.needless, natural: plant.oddities.natural },
+    oddityStats: { natural: plant.oddities.natural },
+    warnings: warningsFrame(plant),
     upkeep: { planned: plant.upkeep.planned, machines: plant.upkeep.machines.map((m) => ({ dirt: r3(m.dirt), wear: r3(m.wear), job: m.job, left: Math.ceil(m.left) })) },
     splice: mm(plant.splice),
     epochMs: s.epochMs,

@@ -5,9 +5,10 @@ import { KITS } from './floor';
 import { GUARD_DOORS } from './guards';
 import { calls } from './people';
 import { Simulation } from './simulation';
-import { steadyConfig } from './testing';
+import { sendTo, steadyConfig } from './testing';
 import type { Shift, SimEvent } from './types';
 import { type Job, risk } from './upkeep';
+import { checkCall } from './warnings';
 
 /** A line without random faults, its machines clean and serviced unless the test makes them otherwise. */
 function sim(shift: Shift = 'evening', seed = 8): Simulation {
@@ -117,7 +118,7 @@ describe('cleaning and maintenance', { timeout: 60_000 }, () => {
       expect(until(s, () => s.state.plant.attended.includes(target), 30)).toBe(true);
       expect(m.left).toBeGreaterThan(left - 0.2);
       expect(p.goal).toMatchObject({ type: 'call', id: target });
-      expect(until(s, () => s.state.plant.attended.includes('clean-2'), 150)).toBe(true);
+      expect(until(s, () => s.state.plant.attended.includes('clean-2'), 300)).toBe(true);
       expect(p.goal).toMatchObject({ type: 'call', id: 'clean-2' });
     }
     expect(until(s, () => m.job === null, 120)).toBe(true);
@@ -129,7 +130,7 @@ describe('cleaning and maintenance', { timeout: 60_000 }, () => {
     s.command({ type: 'maintain', door: 'DOOR3', job: 'service' });
     expect(until(s, () => s.state.plant.attended.includes('service-2'), 120)).toBe(true);
     machine(s, 2).left = machine(s, 2).total = 140;
-    s.command({ type: 'check', station: 'EM14B' });
+    const check = checkCall(sendTo(s, 'EM14B'));
     s.advance(50);
     s.command({ type: 'fault', target: 'EM14A' });
     const order: string[] = [];
@@ -138,12 +139,12 @@ describe('cleaning and maintenance', { timeout: 60_000 }, () => {
         s,
         () => {
           for (const id of s.state.plant.attended) if (order.at(-1) !== id) order.push(id);
-          return order.includes('check-2');
+          return order.includes(check);
         },
         400,
       ),
     ).toBe(true);
-    expect(order.filter((id) => id !== 'service-2')).toEqual(['EM14A', 'check-2']);
+    expect(order.filter((id) => id !== 'service-2')).toEqual(['EM14A', check]);
   });
 
   test('the same job ordered again at once is a job of its own', () => {

@@ -827,3 +827,94 @@ body.capture #view {
   pointer-events: none;
   font-variant-numeric: tabular-nums;
 }
+
+#camera-warnings .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+#camera-warnings select,
+#camera-warnings input {
+  min-width: 0;
+  font: inherit;
+  color: var(--fg);
+  background: #2b3038;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 6px;
+}
+
+#warn-station,
+#warn-message {
+  flex: 1;
+}
+
+#camera-warnings .muted {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-size: 11px;
+  padding: 4px 6px;
+  margin-bottom: 4px;
+  border-left: 3px solid var(--border);
+  background: rgb(255 255 255 / 4%);
+}
+
+.warning span,
+.warning small {
+  color: var(--muted);
+}
+
+.warning span {
+  flex: 1;
+}
+
+.warning small {
+  flex-basis: 100%;
+}
+
+.warning[data-state='raised'],
+.warning[data-state='accepted'],
+.warning[data-state='done'] {
+  border-left-color: #f2b21c;
+}
+
+.warning[data-result='fixed'] {
+  border-left-color: #34c759;
+}
+
+.hmi {
+  width: 20px;
+  text-align: center;
+  font-size: 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.hmi[data-lamp='on'],
+.hmi[data-lamp='blink'] {
+  background: #f2b21c;
+  border-color: #f2b21c;
+  color: #1b1e23;
+  font-weight: 700;
+}
+
+.hmi[data-lamp='blink'] {
+  animation: hmi-blink 1s steps(1) infinite;
+}
+
+@keyframes hmi-blink {
+  50% {
+    background: none;
+    color: var(--muted);
+  }
+}

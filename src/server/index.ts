@@ -14,6 +14,7 @@
 //   CATCHAI_TIME_OFFSET_HOURS  report every time this many hours earlier (default 0)
 //   CLIENT_DIR        built frontend to serve (default dist/client)
 //   LOG_REQUESTS      1 to log every HTTP request
+//   VMS_API_KEY       key the video system sends its warnings with (docs/VMS-API.md); without one that API is off
 //
 // RTSP camera streams (headless Chrome → ffmpeg → MediaMTX; see cameras.ts):
 //   RTSP_CAMERAS      camera ids to stream, comma-separated, or `all` (default: none, off)
@@ -43,6 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_CATCHAI_URL } from '../catchai/api';
 import { CAMERAS, OVERVIEW } from '../view/cameras';
 import { LIGHTINGS, type SceneState, SHIFTS } from '../sim/types';
+import { createApi } from './api';
 import { CameraStreams, parseCameraList, REALISTIC_BITRATE_KBPS, redact as redactUrl, STREAM } from './cameras';
 import { LineHost } from './host';
 import { createHttpServer, type HttpOptions } from './http';
@@ -97,7 +99,8 @@ const host = new LineHost({
 });
 if (incidentLog) log(`visible incidents logged to ${incidentLog}`);
 
-const httpOpts: HttpOptions = { log: env.LOG_REQUESTS === '1' ? log : undefined };
+const vmsKey = env.VMS_API_KEY || undefined;
+const httpOpts: HttpOptions = { log: env.LOG_REQUESTS === '1' ? log : undefined, api: createApi(host, { key: vmsKey, log }) };
 let vite: import('vite').ViteDevServer | null = null;
 if (dev) {
   // Vite is created after the HTTP server (its HMR socket shares it), so route through a holder.
@@ -165,6 +168,7 @@ host.start();
 server.listen(port, hostname, () => {
   log(`${dev ? 'Development' : 'Production'} server on http://${hostname === '0.0.0.0' ? 'localhost' : hostname}:${port}`);
   log(apiKey || noAuth ? `CATCH.AI reporting on: ${catchaiUrl}${apiKey ? '' : ' (no authentication)'}` : 'CATCH.AI reporting off (no CATCHAI_API_KEY)');
+  log(vmsKey ? 'camera warnings: the API is on (/api/warnings)' : 'camera warnings: the API is off (no VMS_API_KEY)');
   if (streamCameras.length) {
     startCameraStreams().catch((err) => {
       log(`RTSP camera streams not started: ${(err as Error).message}`);

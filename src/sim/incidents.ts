@@ -7,7 +7,7 @@
 //   fixture. They go round with the belt until a robot runs into them, they wedge, or the pen leaves.
 //
 // The stop itself is as evident as any other: the PLC reports it and an operator is called. Only the
-// cause was visible beforehand. Someone sent to look in time (`checkStation`) puts it right with the
+// cause was visible beforehand. Someone who is warned in time (warnings.ts) puts it right with the
 // guard door open for some seconds, and the stop never comes.
 //
 // None of it raises an alarm or an MES event of its own. The host logs when each one starts, how it
@@ -18,9 +18,9 @@ import { nextFailure } from './devices';
 import { type Leaf, guardAt, zones } from './guards';
 import { type RngState, random, uniform } from './rng';
 import { forward, pose, trackLength } from './track';
-import { tidy } from './oddities';
 import type { AlarmId, Mover, PlantState, Robot } from './types';
 import { signRisk } from './upkeep';
+import { incidentOver } from './warnings';
 
 export const SUDDEN_KINDS = ['loosePen', 'droppedPart', 'missingSpring', 'tiltedPen', 'emptyMover', 'jam'] as const;
 export const GRADUAL_KINDS = ['looseHose', 'oilLeak', 'looseGripper', 'debris', 'crookedPart', 'labelWeb', 'trayStack', 'dragging', 'beltSplice'] as const;
@@ -134,8 +134,6 @@ export interface IncidentState {
 
 /** How far either side of a station its camera sees movers on the belt (m). */
 const IN_VIEW = 0.3;
-/** Someone sent to a station looks this far either side of it along the belt (m). */
-const LOOK_ROUND = 0.9;
 /** Someone called to something on the move waits for it this far ahead (m), and gives up after this long (s). */
 const AHEAD = 1;
 const GIVE_UP = 150;
@@ -163,11 +161,14 @@ function end(p: PlantState, x: Incident, how: NonNullable<IncidentChange['how']>
   st.list = st.list.filter((y) => y !== x);
   if (how === 'fixed' && x.kind !== 'jam') st.averted++;
   note(p, 'end', x, how);
+  // (A mover that sticks during an E-stop hasn't stopped anything if it is freed before the belt runs again.)
+  incidentOver(p, x, x.kind === 'jam' && how === 'repaired' && x.still! < JAM_NOTICED ? 'fixed' : how);
   // Putting a pen back in its mover takes it off the belt.
   const pen = how !== 'gone' && st.list.find((y) => y.id === x.pen);
   if (pen) {
     st.list = st.list.filter((y) => y !== pen);
     note(p, 'end', pen, how);
+    incidentOver(p, pen, how as 'fixed' | 'repaired');
   }
 }
 
@@ -227,7 +228,7 @@ export function accessTo(p: PlantState, cfg: LineConfig, x: Incident): { door: n
 }
 
 /** Calls an operator to it: to its machine, or for something on the move to where it comes by next. */
-function callTo(p: PlantState, cfg: LineConfig, x: Incident): void {
+export function callTo(p: PlantState, cfg: LineConfig, x: Incident): void {
   const s = movingAt(p, x);
   const at = s !== null && p.beltSpeed > 0.01 && x.kind !== 'jam' ? doorAt(cfg, (s + AHEAD) % trackLength(cfg.track)) : accessTo(p, cfg, x);
   x.seen = { door: at.door, leaf: at.leaf, waited: 0 };
@@ -241,24 +242,6 @@ export function noticeAt(p: PlantState, cfg: LineConfig, door: number): void {
   for (const x of p.incidents.list) {
     if ((x.kind === 'loosePen' || x.kind === 'droppedPart') && !x.seen && !x.stop && accessTo(p, cfg, x).door === door) callTo(p, cfg, x);
   }
-}
-
-/**
- * Someone is sent to look at a station, e.g. because of what its camera shows. They are told what to
- * look for, so they find what is wrong there; if nothing is, they just have a look inside.
- */
-export function checkStation(p: PlantState, cfg: LineConfig, station: string): boolean {
-  const def = cfg.stations.find((d) => d.id === station);
-  if (!def) return false;
-  const L = trackLength(cfg.track);
-  const near = (s: number) => Math.min(forward(s, def.s, L), forward(def.s, s, L)) <= LOOK_ROUND;
-  const there = p.incidents.list.filter((x) => !x.stop && x.k > 0.1 && near(movingAt(p, x) ?? cfg.stations.find((d) => d.id === x.station)!.s));
-  for (const x of there) if (!x.seen) callTo(p, cfg, x);
-  if (there.length) return true;
-  // (To what only looks odd, if that is what there is to see.)
-  const { door, leaf } = p.oddities.list.find((x) => x.station === station && x.kind !== 'lot') ?? doorAt(cfg, def.s);
-  if (!p.checks.some((c) => c.door === door)) p.checks.push({ door, leaf, left: uniform(p.incidents.rng, 5, 10) });
-  return true;
 }
 
 // ---- Starting them -----------------------------------------------------------------------------
@@ -636,7 +619,7 @@ function carryPen(p: PlantState, cfg: LineConfig, x: Incident, dt: number): void
   if (!isStuck(p, behind.id)) wedge(p, cfg, x, behind);
 }
 
-/** An operator at work on an incident, or looking in where they were sent. */
+/** An operator at work on an incident. */
 export function stepCare(p: PlantState, dt: number): void {
   for (const x of [...p.incidents.list]) {
     const id = incidentCall(x);
@@ -646,12 +629,6 @@ export function stepCare(p: PlantState, dt: number): void {
     end(p, x, x.kind === 'jam' ? 'repaired' : 'fixed');
     if (x.kind === 'jam') repaired(p, id);
   }
-  for (const c of p.checks) if (p.attended.includes(`check-${c.door}`)) c.left -= dt;
-  const done = p.checks.filter((c) => c.left <= 0);
-  if (!done.length) return;
-  p.checks = p.checks.filter((c) => c.left > 0);
-  p.oddities.needless += done.length;
-  for (const c of done) tidy(p, c.door, 'check');
 }
 
 /**
