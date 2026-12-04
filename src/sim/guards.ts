@@ -68,6 +68,26 @@ export function standAt(door: number, leaf: Leaf): Spot {
   return { x: g.x + (leaf * g.w) / 4, y: g.y + Math.sign(g.y) * REACH };
 }
 
+export interface HmiDef extends Spot {
+  id: string;
+  /** Where people stand at it. */
+  stand: Spot;
+}
+
+/**
+ * The two HMIs, one on each side of the line: a panel on a column in front of the wall between two
+ * machines, with a lamp on top. They face away from the line.
+ */
+export const HMIS: readonly HmiDef[] = ([['HMI1', 'UN02', 'EM00'], ['HMI2', 'UN01', 'EM13']] as const).map(([id, ...between]) => {
+  const [a, b] = between.map((c) => GUARD_DOORS.find((d) => d.cell === c)!);
+  const x = a.x + (Math.sign(b.x - a.x) * a.w) / 2;
+  const y = Math.sign(a.y) * (Math.max(Math.abs(a.y), Math.abs(b.y)) + 0.11);
+  return { id, x, y, stand: { x, y: y + Math.sign(y) * 0.55 } };
+});
+
+/** The HMI on the same side as a door. */
+export const hmiFor = (door: number): number => HMIS.findIndex((h) => Math.sign(h.y) === Math.sign(GUARD_DOORS[door].y));
+
 interface Access {
   door: number;
   leaf: Leaf;

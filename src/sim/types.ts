@@ -3,6 +3,7 @@ import type { Leaf } from './guards';
 import type { OddityState } from './oddities';
 import type { PeopleState } from './people';
 import type { Job, UpkeepState } from './upkeep';
+import type { WarningState } from './warnings';
 // Simulation state. Everything here is plain, JSON-serializable data so it can be
 // snapshotted and sent to other browsers (no classes, Maps, Sets or functions).
 import type { MoverProfile, PartType, QualityKey, Step } from './config';
@@ -392,8 +393,6 @@ export interface PlantState {
   attended: string[];
   /** The guard doors (guards.ts), in order: how far open (0 shut, 1 open), which half, and what someone has last worked on there. */
   guards: { k: number; leaf: Leaf; call?: string }[];
-  /** Doors where someone is sent to have a look inside, and how long that takes them (s). */
-  checks: { door: number; leaf: Leaf; left: number }[];
   /** An operator holds the belt, to take something off it. */
   beltHeld: boolean;
   /** Loop position of the belt's splice, which goes round with it. */
@@ -414,6 +413,8 @@ export interface PlantState {
   oddities: OddityState;
   /** How dirty and worn the machines are, and what is to be done about it. */
   upkeep: UpkeepState;
+  /** What the video system has warned of, and what came of it. */
+  warnings: WarningState;
 }
 
 export type StationStep = 'idle' | 'read' | 'retryRead' | 'waitGroup' | 'waitRobot' | 'working' | 'write' | 'retryWrite' | 'leaving';
@@ -579,7 +580,13 @@ export type StationCode =
   | 'cleaningStarted'
   | 'cleaningDone'
   | 'serviceStarted'
-  | 'serviceDone';
+  | 'serviceDone'
+  | 'warningRaised'
+  | 'warningAccepted'
+  | 'warningFixed'
+  | 'warningNothingFound'
+  | 'warningTooLate'
+  | 'warningCancelled';
 
 /** Equipment (but for robots and feeders) that stops on a fault or an empty consumable until the operator has seen to it. */
 export type AlarmId = 'dialJam' | 'labelRoll' | 'orienter' | 'destacker' | 'trayJam' | 'belt';

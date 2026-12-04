@@ -48,7 +48,7 @@ class Operator {
   private readonly tablet: THREE.Object3D;
   /** 0..1, easing toward what the simulation says: walking, and what the hands do. */
   private walk = 0;
-  private readonly doing = { read: 0, type: 0, work: 0, wipe: 0, carry: 0, push: 0, kit: 0 };
+  private readonly doing = { read: 0, type: 0, work: 0, wipe: 0, carry: 0, push: 0, kit: 0, touch: 0 };
   /** The trays in their hands. */
   private readonly trays = trayPile();
   /** The kit they carry in one hand or have put down beside them, and the cloth they wipe with. */
@@ -119,10 +119,11 @@ class Operator {
     toward('wipe', ['wipe']);
     toward('carry', ['carry']);
     toward('push', ['push']);
+    toward('touch', ['touch']);
     const { walk } = this;
     this.doing.kit += ((p.kit && !p.down ? 1 : 0) - this.doing.kit) * ease;
-    const { read, type, work, wipe, carry, push, kit } = this.doing;
-    const busy = read + type + work + wipe + carry + push;
+    const { read, type, work, wipe, carry, push, kit, touch } = this.doing;
+    const busy = read + type + work + wipe + carry + push + touch;
     const sit = smooth(p.sit);
     const phase = (p.walked / STEP) * Math.PI;
     const idle = t * 1.7 + this.id * 1.9;
@@ -171,6 +172,8 @@ class Operator {
         [carry, [-0.1, 0.06, -1.42 + Math.sin(phase * 2) * 0.015 * walk, 0.12, 1.2]],
         // Both hands on the cart's handle.
         [push, [-0.52, 0.06, -0.62, 0.02, -1.3]],
+        // One finger on the HMI's screen now and then, the other arm down.
+        [touch, k === 1 ? [-0.86 + Math.max(0, Math.sin(t * 1.9 + this.id)) * 0.16, 0.02, -0.75, 0.28 + Math.sin(t * 0.8) * 0.12, -0.9] : [0.02, 0.07, -0.2, 0, 0.15]],
       ];
       const sum = poses.reduce((n, [w]) => n + w, 0);
       const v = [0, 1, 2, 3, 4].map((i) => poses.reduce((n, [w, q]) => n + w * q[i], 0) / sum);
@@ -180,7 +183,7 @@ class Operator {
     });
     const look = Math.sin(idle * 0.23);
     const still = Math.max(0, 1 - busy);
-    this.head.rotation.set(0.06 + read * (0.36 + Math.sin(idle * 0.4) * 0.03) + type * 0.12 + (work + wipe) * 0.3, look * (0.25 * (1 - walk) * still + 0.06 * (1 - still)), 0);
+    this.head.rotation.set(0.06 + read * (0.36 + Math.sin(idle * 0.4) * 0.03) + type * 0.12 + (work + wipe) * 0.3 + touch * 0.2, look * (0.25 * (1 - walk) * still + 0.06 * (1 - still)), 0);
 
     // The HMI: at the hip, or between the palms, screen tilted up toward the face.
     this.group.updateMatrixWorld(true);

@@ -164,7 +164,7 @@ describe('CATCH.AI mapping', () => {
 
     const onMovers = new Set(cat.processes.filter((p) => p.HasCarrier).map((p) => p.DeviceId));
     const pens = items.filter((i) => i.ItemType === 'Pen');
-    expect(pens.length).toBeGreaterThan(300);
+    expect(pens.length).toBeGreaterThan(200);
     const gs1 = /^\(01\)\d{14}\(17\)\d{6}\(10\)B\d{6}\(21\)[0-9A-Z]{12}$/;
     // A pen wears its identifier from EM40 on, where the labelled housing goes onto it.
     const labelled = new Set([`${cfg.id}-UN02-EM50`, `${cfg.id}-UN03-EM60`, `${cfg.id}-UN03-EM60-REJECT`]);

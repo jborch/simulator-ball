@@ -2,10 +2,11 @@ import { describe, expect, test } from 'vitest';
 import { parseToHost } from '../server/validate';
 import { CAMERAS } from '../view/cameras';
 import { LINE } from './config';
-import { ODDITY_KINDS, SPOTS, leaveDoor, tidy } from './oddities';
+import { ODDITY_KINDS, ODDITY_TEXT, SPOTS, leaveDoor, tidy } from './oddities';
 import { Simulation } from './simulation';
-import { steadyConfig } from './testing';
+import { sendTo, steadyConfig } from './testing';
 import type { SimEvent } from './types';
+import { checkCall } from './warnings';
 
 function sim(seed = 8): Simulation {
   const s = new Simulation({ seed, cfg: steadyConfig(), epochMs: Date.UTC(2026, 10, 20, 8), shift: 'evening' });
@@ -58,11 +59,11 @@ describe('harmless oddities', { timeout: 90_000 }, () => {
     s.command({ type: 'oddity', kind: 'tool', station: 'EM60' });
     const x = list(s)[0];
     s.drainOddities();
-    expect(s.command({ type: 'check', station: 'EM60' })).toBe(true);
-    expect(s.state.plant.checks).toMatchObject([{ door: x.door, leaf: x.leaf }]);
+    const w = sendTo(s, 'EM60');
+    expect(w).toMatchObject({ door: x.door, leaf: x.leaf });
     expect(until(s, () => list(s).length === 0, 90)).toBe(true);
     expect(s.drainOddities()).toMatchObject([{ event: 'end', how: 'tidied', oddity: { kind: 'tool', station: 'EM60' } }]);
-    expect(s.state.plant.oddities.needless).toBe(1);
+    expect(w).toMatchObject({ result: 'nothingFound', note: `Nothing wrong. Only: ${ODDITY_TEXT.tool}` });
     expect(s.state.plant.incidents).toMatchObject({ stops: 0, averted: 0 });
   });
 
@@ -71,9 +72,10 @@ describe('harmless oddities', { timeout: 90_000 }, () => {
     s.command({ type: 'oddity', kind: 'smudge', station: 'EM40' });
     s.command({ type: 'incident', kind: 'oilLeak', station: 'EM40', seconds: 60 });
     s.advance(20);
-    s.command({ type: 'check', station: 'EM40' });
+    const w = sendTo(s, 'EM40');
     expect(until(s, () => s.state.plant.incidents.averted === 1, 90)).toBe(true);
-    expect(s.state.plant.oddities.needless).toBe(0);
+    s.advance(0.1);
+    expect(w.result).toBe('fixed');
   });
 
   test('cleaning takes away cloths, tools and hand prints; tape stays until the service', () => {
@@ -93,8 +95,9 @@ describe('harmless oddities', { timeout: 90_000 }, () => {
     const { door } = list(s)[0];
     s.command({ type: 'maintain', door: `DOOR${door + 1}`, job: 'service' });
     expect(until(s, () => s.state.plant.attended.includes(`service-${door}`), 120)).toBe(true);
-    s.state.plant.checks.push({ door, leaf: s.state.plant.guards[door].leaf, left: 5 });
-    expect(until(s, () => s.state.plant.attended.includes(`check-${door}`), 200)).toBe(true);
+    const w = sendTo(s, 'EM14B');
+    w.leaf = s.state.plant.guards[door].leaf;
+    expect(until(s, () => s.state.plant.attended.includes(checkCall(w)), 200)).toBe(true);
     expect(s.state.plant.guards[door].k).toBe(1);
     expect(list(s)).toEqual([]);
   });

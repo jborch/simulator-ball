@@ -4,7 +4,7 @@ import { CAMERAS } from '../view/cameras';
 import { GRADUAL_KINDS, type GradualKind, INCIDENT_KINDS, type IncidentChange, type IncidentKind, PEN_LENGTH, doorAt } from './incidents';
 import { standAt } from './guards';
 import { Simulation } from './simulation';
-import { steadyConfig } from './testing';
+import { sendTo, steadyConfig } from './testing';
 import { forward, trackLength } from './track';
 import type { SimEvent } from './types';
 
@@ -46,7 +46,7 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     const events = s.drainEvents();
     expect(codes(events)).toEqual(['moverJam']);
     expect(events.some((e) => e.kind === 'door' && e.open)).toBe(true);
-    expect(until(s, () => list(s).length === 0, 60)).toBe(true);
+    expect(until(s, () => list(s).length === 0, 150)).toBe(true);
     s.advance(5);
     expect(stuck.s).not.toBe(at);
     const after = s.drainEvents();
@@ -133,7 +133,7 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     expect(until(s, () => !!inc.stop, 120)).toBe(true);
     s.advance(0.05);
     expect(codes(s.drainEvents())).toEqual(['axisFault']);
-    expect(until(s, () => list(s).length === 0, 180)).toBe(true);
+    expect(until(s, () => list(s).length === 0, 360)).toBe(true);
     expect(s.state.plant.incidents).toMatchObject({ stops: 1, averted: 0 });
   });
 
@@ -208,22 +208,22 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     const at = inc.moverId !== undefined ? s.state.plant.movers[inc.moverId - 1].s : inc.kind === 'beltSplice' ? s.state.plant.splice : (inc.s ?? s.cfg.stations.find((d) => d.id === inc.station)!.s);
     const L = trackLength(s.cfg.track);
     const near = s.cfg.stations.reduce((a, b) => (Math.min(forward(b.s, at, L), forward(at, b.s, L)) < Math.min(forward(a.s, at, L), forward(at, a.s, L)) ? b : a));
-    expect(s.command({ type: 'check', station: near.id })).toBe(true);
+    const w = sendTo(s, near.id);
     expect(inc.seen).toBeDefined();
     expect(until(s, () => !list(s).includes(inc), 200)).toBe(true);
     const end = s.drainIncidents().find((c) => c.event === 'end' && c.incident.id === inc.id)!;
+    expect(w.result ?? 'nothingFound').toBe(end.how === 'fixed' ? 'fixed' : 'nothingFound');
     // (A pen may be unloaded before it comes by the door.)
     expect(['tiltedPen', 'emptyMover', 'missingSpring'].includes(kind) ? ['fixed', 'gone'] : ['fixed']).toContain(end.how);
-    expect(codes(s.drainEvents())).toEqual([]);
+    expect(codes(s.drainEvents()).filter((c) => !c.startsWith('warning'))).toEqual([]);
     expect(s.state.plant.incidents.stops).toBe(0);
   });
 
   test('someone sent to a station where nothing is wrong has a look inside and shuts the door again', () => {
     const s = sim();
-    expect(s.command({ type: 'check', station: 'EM15' })).toBe(true);
-    expect(s.command({ type: 'check', station: 'nowhere' })).toBe(false);
+    const w = sendTo(s, 'EM15');
     expect(until(s, () => s.state.plant.guards[3].k === 1, 60)).toBe(true);
-    expect(until(s, () => s.state.plant.guards[3].k === 0 && s.state.plant.checks.length === 0, 30)).toBe(true);
+    expect(until(s, () => s.state.plant.guards[3].k === 0 && w.state === 'closed', 120)).toBe(true);
   });
 
   test('a stop goes before a look: whoever waits for something to come by goes to the stop', () => {
@@ -232,7 +232,7 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     s.cfg.incidents.strike.droppedPart = 0;
     s.command({ type: 'incident', kind: 'droppedPart', station: 'EM11' });
     const inc = list(s)[0];
-    s.command({ type: 'check', station: 'EM11' });
+    sendTo(s, 'EM11');
     expect(inc.seen).toBeDefined();
     s.advance(1);
     const p = s.state.people.list[0];
@@ -320,8 +320,9 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     const { moverId } = list(s)[0];
     s.advance(30);
     expect(list(s)).toHaveLength(1);
-    s.command({ type: 'check', station: 'EM41' });
-    expect(until(s, () => list(s).length === 0, 120)).toBe(true);
+    const w = sendTo(s, 'EM41');
+    expect(until(s, () => w.state === 'closed', 300)).toBe(true);
+    expect(w.result).toBe('fixed');
     s.command({ type: 'reset' });
     s.command({ type: 'start' });
     s.advance(5);
@@ -405,8 +406,9 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     expect(cmd({ type: 'incident', kind: 'oilLeak' satisfies IncidentKind, seconds: 60 })).toEqual({ type: 'command', command: { type: 'incident', kind: 'oilLeak', seconds: 60 }, origin: 'test' });
     expect(cmd({ type: 'incident', kind: 'fire' })).toBeNull();
     expect(cmd({ type: 'incident', kind: 'oilLeak', seconds: 0 })).toBeNull();
-    expect(cmd({ type: 'check', station: 'EM41' })).toEqual({ type: 'command', command: { type: 'check', station: 'EM41' }, origin: 'test' });
-    expect(cmd({ type: 'check' })).toBeNull();
+    expect(cmd({ type: 'warn', command: 'check', station: 'EM41', message: ' Hose\nloose ' })).toEqual({ type: 'command', command: { type: 'warn', command: 'check', station: 'EM41', message: 'Hose loose' }, origin: 'test' });
+    expect(cmd({ type: 'warn', command: 'stop', station: 'EM41' })).toBeNull();
+    expect(cmd({ type: 'warn', command: 'check' })).toBeNull();
     expect(cmd({ type: 'incidents', natural: 'no' })).toBeNull();
     expect(cmd({ type: 'scene', lighting: 'disco' })).toBeNull();
     expect(cmd({ type: 'scene', seed: -1 })).toBeNull();

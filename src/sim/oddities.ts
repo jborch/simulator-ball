@@ -56,8 +56,6 @@ export interface OddityState {
   /** They also come about by themselves; seconds of running until the next odd batch of housings. */
   natural: boolean;
   nextLot: number;
-  /** Times someone was sent to look and there was nothing wrong. */
-  needless: number;
   /** Own random stream. */
   rng: RngState;
   /** Not yet taken by the host. */
@@ -88,7 +86,7 @@ const LEGS: Record<string, number> = { EM11: -0.228, EM14B: 0, EM40: -0.078, EM4
 const MAX_LOG = 500;
 
 export function createOddities(seed: number): OddityState {
-  return { list: [], nextId: 1, natural: false, nextLot: -1, needless: 0, rng: { seed: (seed ^ 0x0dd17) | 0 }, log: [] };
+  return { list: [], nextId: 1, natural: false, nextLot: -1, rng: { seed: (seed ^ 0x0dd17) | 0 }, log: [] };
 }
 
 function note(p: PlantState, change: Omit<OddityChange, 't'>): void {

@@ -5,10 +5,13 @@ import { INCIDENT_KINDS, type IncidentKind } from '../sim/incidents';
 import { GUARD_DOORS } from '../sim/guards';
 import { ODDITY_KINDS, type OddityKind } from '../sim/oddities';
 import type { Command, ToHost } from '../sim/protocol';
+import { WARNING_COMMANDS, type WarningCommand } from '../sim/warnings';
 import { LIGHTINGS, type SceneState, SHIFTS } from '../sim/types';
 
 const MAX_ORIGIN = 64;
 const MAX_TARGET = 64;
+const MAX_MESSAGE = 120;
+const MAX_REF = 200;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -38,6 +41,19 @@ export function parseToHost(text: string): ToHost | null {
   }
 }
 
+/** A warning as it comes in, over the WebSocket or the API: checked and tidied, or what is wrong with it. */
+export function parseWarning(c: unknown): { command: WarningCommand; station: string; message?: string; ref?: string } | { error: string } {
+  if (!isObj(c)) return { error: 'the body must be a JSON object' };
+  if (!(WARNING_COMMANDS as readonly unknown[]).includes(c.command)) return { error: `command must be one of: ${WARNING_COMMANDS.join(', ')}` };
+  if (typeof c.station !== 'string' || !c.station || c.station.length > MAX_TARGET) return { error: 'station must be a station id, e.g. "EM40"' };
+  for (const [key, max] of [['message', MAX_MESSAGE], ['ref', MAX_REF]] as const) {
+    if (c[key] !== undefined && (typeof c[key] !== 'string' || c[key].length > max)) return { error: `${key} must be text of at most ${max} characters` };
+  }
+  // Shown on one line, so no line breaks or other control characters.
+  const message = ((c.message as string | undefined) ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+  return { command: c.command as WarningCommand, station: c.station, ...(message ? { message } : {}), ...(c.ref ? { ref: c.ref as string } : {}) };
+}
+
 function parseCommand(c: unknown): Command | null {
   if (!isObj(c) || typeof c.type !== 'string' || !Object.hasOwn(ACCEPTS, c.type)) return null;
   switch (c.type) {
@@ -62,8 +78,12 @@ function parseCommand(c: unknown): Command | null {
     }
     case 'incidents':
       return typeof c.natural === 'boolean' ? { type: 'incidents', natural: c.natural } : null;
-    case 'check':
-      return typeof c.station === 'string' && c.station.length <= MAX_TARGET ? { type: 'check', station: c.station } : null;
+    case 'warn': {
+      const w = parseWarning(c);
+      return 'error' in w ? null : { type: 'warn', command: w.command, station: w.station, ...(w.message ? { message: w.message } : {}) };
+    }
+    case 'cancelWarning':
+      return Number.isSafeInteger(c.id) ? { type: 'cancelWarning', id: c.id as number } : null;
     case 'oddity':
       if (!(ODDITY_KINDS as readonly unknown[]).includes(c.kind)) return null;
       if (c.station !== undefined && (typeof c.station !== 'string' || c.station.length > MAX_TARGET)) return null;
@@ -87,6 +107,6 @@ function parseCommand(c: unknown): Command | null {
       };
     }
     default:
-      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'incidents' | 'check' | 'oddity' | 'oddities' | 'maintain' | 'maintenance' | 'scene'> };
+      return { type: c.type as Exclude<Command['type'], 'speed' | 'batchSize' | 'autoBatch' | 'fault' | 'incident' | 'incidents' | 'warn' | 'cancelWarning' | 'oddity' | 'oddities' | 'maintain' | 'maintenance' | 'scene'> };
   }
 }

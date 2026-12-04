@@ -1,5 +1,5 @@
 // HTTP side of the server: the built frontend (production) or Vite's middleware (development),
-// plus /healthz. The simulation itself is streamed over the WebSocket in ws.ts.
+// plus /healthz and the VMS's API (api.ts). The simulation itself is streamed over the WebSocket in ws.ts.
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -10,7 +10,9 @@ import zlib from 'node:zlib';
 export interface HttpOptions {
   /** Built frontend to serve. Ignored when `middleware` is given. */
   clientDir?: string;
-  /** Handles everything except /healthz (Vite's dev middleware). */
+  /** Handles everything under /api (api.ts). */
+  api?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
+  /** Handles everything else except /healthz (Vite's dev middleware). */
   middleware?: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
   log?: (msg: string) => void;
 }
@@ -103,6 +105,7 @@ export function createHttpServer(opts: HttpOptions): http.Server {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/healthz') return send(res, 200, 'ok');
+      if (opts.api && /^\/api(\/|$)/.test(url.pathname)) return await opts.api(req, res, url);
       if (opts.middleware) return opts.middleware(req, res, () => send(res, 404, 'Not found'));
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'same-origin');

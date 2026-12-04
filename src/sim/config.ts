@@ -263,45 +263,45 @@ export const LINE = {
    */
   faults: {
     enabled: true,
-    /** Probability that feeding one part jams the bowl (four bowls: about 5 jams an hour in all). */
-    feederJamPerPart: 1 / 700,
-    feederRepair: [10, 50] as [number, number],
+    /** Probability that feeding one part jams the bowl (four bowls: about 1.5 jams an hour in all). */
+    feederJamPerPart: 1 / 2400,
+    feederRepair: [45, 120] as [number, number],
     /**
-     * Mean operating seconds (robot busy) between axis faults, per robot: about 5 an hour on the
-     * line. Others come with signs a camera can see (`incidents` below), about 2 an hour.
+     * Mean operating seconds (robot busy) between axis faults, per robot: about 1.5 an hour on
+     * the line. Others come with signs a camera can see (`incidents` below).
      */
-    robotMtbf: 4200,
-    robotRepair: [20, 80] as [number, number],
+    robotMtbf: 13000,
+    robotRepair: [60, 200] as [number, number],
     /** Probability that a placed part doesn't seat and is lost. */
     misplaceRate: 0.003,
     /** Probability that the housing dial jams on a turn, and the time to clear it. */
-    dialJamPerIndex: 1 / 2500,
-    dialRepair: [10, 50] as [number, number],
+    dialJamPerIndex: 1 / 8000,
+    dialRepair: [45, 150] as [number, number],
     /** Labels on a roll at EM31; changing an empty roll. */
     labelRoll: 500,
     rollChange: [20, 50] as [number, number],
     /** Mean operating seconds between EM13 orienter faults, and the repair time. */
-    orienterMtbf: 2400,
-    orienterRepair: [10, 50] as [number, number],
+    orienterMtbf: 9000,
+    orienterRepair: [45, 150] as [number, number],
     /** Probability that EM00 drops a cartridge it picks from the nest (it is scrapped). */
     pickMiss: 0.003,
     /** Empty trays the destacker holds; refilling it once empty. */
     trayStack: 20,
     stackRefill: [20, 50] as [number, number],
     /** Probability that an EM14 press stroke overloads (the press stops until reset), and the reset time. */
-    pressOverload: 0.0015,
-    overloadRepair: [20, 80] as [number, number],
+    pressOverload: 0.0005,
+    overloadRepair: [60, 200] as [number, number],
     /** Freeing a mover stuck on the belt, a tray stuck in the destacker, and mending the belt. */
-    jamRepair: [15, 40] as [number, number],
-    trayJamRepair: [10, 50] as [number, number],
-    beltRepair: [60, 120] as [number, number],
+    jamRepair: [45, 100] as [number, number],
+    trayJamRepair: [45, 120] as [number, number],
+    beltRepair: [100, 200] as [number, number],
   },
   /**
    * Visible incidents (incidents.ts): what a camera sees before the line stops. They happen by
    * themselves when faults are on, in view of a station camera. Only while the line runs.
    */
   incidents: {
-    perHour: { gradual: 4, sudden: 2 },
+    perHour: { gradual: 3, sudden: 1.5 },
     /** How often each happens, relative to the others of its sort. */
     gradual: { looseHose: 1, oilLeak: 1, looseGripper: 1, debris: 1, crookedPart: 1.5, labelWeb: 0.8, trayStack: 0.8, dragging: 1, beltSplice: 0.4 },
     sudden: { loosePen: 1, droppedPart: 1, tiltedPen: 1, missingSpring: 0.6, emptyMover: 0.4 },
@@ -310,8 +310,8 @@ export const LINE = {
     /** Seconds of running a gradual one takes to develop in full. */
     develops: [360, 1200] as [number, number],
     /** Work to put one right before it has stopped anything, and to pick up something out of place (s). */
-    care: [8, 20] as [number, number],
-    pickUp: [3, 6] as [number, number],
+    care: [20, 50] as [number, number],
+    pickUp: [8, 20] as [number, number],
     /** Repairs take this much longer when it has been left until it broke. */
     damage: 1.5,
     /**
@@ -336,6 +336,8 @@ export const LINE = {
     /** When the line stands still anyway, it is done this much before it is due. */
     early: 0.6,
   },
+  /** Looking inside a machine that a warning is about, when nothing is wrong there (warnings.ts): the work (s). */
+  warnings: { inspect: [30, 50] as [number, number] },
   /** What looks unusual but leads to nothing (oddities.ts). They come about by themselves when faults are on. */
   oddities: {
     /** Chance that an operator leaves one behind as they shut the door, by what they have done there. */

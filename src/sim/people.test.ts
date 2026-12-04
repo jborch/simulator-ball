@@ -458,7 +458,7 @@ describe('guard doors', () => {
     let open = 0;
     let moved = 0;
     let elsewhere = 0;
-    for (let t = 0; t < 120; t += 0.01) {
+    for (let t = 0; t < 280; t += 0.01) {
       const was = s.state.plant.guards[door].k > 0;
       const [a, b] = [pose(behind), pose(others)];
       s.advance(0.01);

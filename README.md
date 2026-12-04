@@ -71,6 +71,7 @@ environment variables always take precedence over the files.
 | `INCIDENTS` | `on` | `off`: [early signs of a stop](#early-signs-of-a-stop) don't happen by themselves, only when injected |
 | `ODDITIES` | `on` | `off`: [harmless oddities](#harmless-oddities) don't come about by themselves either |
 | `MAINTENANCE` | `on` | `off`: the operators only [clean and service the machines](#cleaning-and-maintenance) when told to |
+| `VMS_API_KEY` | – | Key the video system sends its [camera warnings](#camera-warnings) with. Without one that API is off |
 | `INCIDENT_LOG` | – | Append what happens to every early sign and oddity to this file (JSON lines): the ground truth for vision tests |
 | `MEDIAMTX_PATH` / `FFMPEG_PATH` | bundled | Use these binaries instead of the bundled ones |
 
@@ -78,6 +79,7 @@ The server listens on one port and handles:
 
 - **`/ws`**: the WebSocket that viewers connect to (see [protocol](#protocol)).
 - **Static files** from `dist/client`, compressed with brotli or gzip (each compressed file is cached in memory). Hashed files in `/assets` get `immutable` caching. `index.html` and `/models` are revalidated with ETags, so a new deploy shows up right away.
+- **`/api`**: the VMS's [camera warnings](docs/VMS-API.md), with a key.
 - **`/healthz`**: returns `ok` for load-balancer health checks.
 - On `SIGTERM`/`SIGINT` it closes the viewer sockets (browsers retry and reconnect once it's back) and exits.
 
@@ -85,7 +87,7 @@ Notes for deploying:
 
 - **Run one instance per line.** Each server process is one line with its own simulation. Two instances behind a load balancer would be two different lines.
 - **The simulation lives in memory.** A restart starts a fresh simulation: new batch, counters at zero.
-- **Every viewer can control the line**, and whoever can reach the server can run commands. There is no login. Put authentication in front of the server (reverse proxy with auth, VPN or SSO gateway) before exposing it beyond a trusted network.
+- **Every viewer can control the line**, and whoever can reach the server can run commands. There is no login (only the VMS's API has a key). Put authentication in front of the server (reverse proxy with auth, VPN or SSO gateway) before exposing it beyond a trusted network.
 - **Put TLS in a reverse proxy** (nginx, Caddy, a cloud load balancer) and forward to `PORT`. The proxy must pass WebSocket upgrades on `/ws`. Over HTTPS the page connects with `wss://`. For nginx:
 
   ```nginx
@@ -239,23 +241,14 @@ along one is shows in the picture, and a few also affect the process before the 
 | Pen without its spring | Press overload at EM14; otherwise the next check rejects it |
 
 Left until it breaks, the repair takes half as long again. **Seen in time, it takes an operator
-some seconds behind an open door and nothing stops:** *Send someone to look* in the **Early signs** panel,
-or the `check` command below, sends the nearest free operator to a station. They find what is wrong
-there, put it right and shut the door. (Something on the move they wait for at the door, and hold the belt
-while they take it.) If nothing is wrong they just have a look inside, which costs the line a little.
+half a minute or so behind an open door and nothing stops.** They have to be told, though: that is what
+[camera warnings](#camera-warnings) are for. They find what is wrong there, put it right and shut the door.
+(Something on the move they wait for at the door, and hold the belt while they take it.)
 
 On their rounds, operators do see a pen on the belt or a part on a mover if they look in at the right
 door. So the night shift, which walks the most, finds some of them, and the day shift hardly any.
 
-It's worth this much in simulation (three runs of 28 hours each, all shifts, the first 4 hours left out):
-
-| | Good pens an hour |
-| --- | --- |
-| No early signs (`INCIDENTS=off`) | 861 |
-| With them, and nobody watching the cameras | 799 |
-| With them, and someone sent once they are 40 % developed | 829 |
-
-By default they happen by themselves, about 4 developing and 2 sudden ones an hour (`incidents` in
+By default they happen by themselves, about 3 developing and 1–2 sudden ones an hour (`incidents` in
 `src/sim/config.ts`), always where a camera can see them. Turn that off with `INCIDENTS=off` or in the panel,
 e.g. to record what normal looks like. You can also inject one in view of a camera, and choose how long
 it takes to develop. Other stops still come without any sign.
@@ -273,9 +266,54 @@ all the time.
 {"event":"end","time":"2026-12-02T11:28:30.551Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.9,"after":826.3,"stop":"EM41","how":"repaired"}
 ```
 
-Over the WebSocket the commands are `{ "type": "check", "station": "EM40" }`,
+Over the WebSocket the commands are
 `{ "type": "incident", "kind": "oilLeak", "station": "EM41", "seconds": 300 }`,
 `{ "type": "incidents", "natural": false }` and `{ "type": "scene", "shift": "night", "lighting": "day", "seed": 42 }`.
+
+### Camera warnings
+
+The video system (VMS) that watches the cameras tells the operators what it sees through the line's HMIs
+(`src/sim/warnings.ts`). **[docs/VMS-API.md](docs/VMS-API.md) says how, and what to build on the VMS side.** In short:
+
+1. **The VMS posts a warning** to `/api/warnings`, with the key in `VMS_API_KEY`: `check` (something looks wrong) or
+   `clean` (it looks dirty), a station and a message. The panel **Camera warnings** does the same by hand.
+2. **A lamp blinks yellow.** There are two HMIs, one on each long side of the line, with a lamp on top that stands
+   above the enclosure. The warning shows on the one on the station's side.
+3. **An operator notices it, or doesn't.** It depends on how far away they are and which way they face: straight ahead and near by it
+   takes some seconds, from afar, in the corner of the eye or through the line longer, and with their back to it they don't see it at all. So
+   the night shift, up and about, soon sees it, and the day shift at the computers may take minutes.
+4. **They walk over, read it and accept it.** The lamp is steady from then on.
+5. **They go to the station, open the guard door and look.** Everything behind it stands still meanwhile. If something is wrong they put it right. If not,
+   they have looked for nothing for 30–50 s.
+6. **They walk back to the HMI and answer** what they found: *fixed*, *nothing found*, or that it had stopped the line by then. The
+   VMS gets the answer, and so learns which of its warnings were right.
+
+A stop always goes first: whoever is on the way to an HMI goes there instead, and comes back after. CATCH.AI gets the events *Camera Warning
+Raised*, *Accepted*, *Fixed*, *Nothing Found*, *Too Late* and *Cancelled*, on the machine's guard door.
+
+How long a lamp blinks before someone has read the warning, in simulation:
+
+| | Day | Evening | Night |
+| --- | --- | --- | --- |
+| Half of them within | 110 s | 28 s | 23 s |
+| On average | 141 s | 54 s | 38 s |
+
+And what the warnings are worth (three runs of 28 hours each, all shifts, the first 4 hours left out). *Perfect* ones come for everything a camera
+can see, once it is 40 % developed:
+
+| | Good pens an hour | Stops an hour |
+| --- | --- | --- |
+| No early signs at all (`INCIDENTS=off`) | 859 | 4.1 |
+| With them, and perfect warnings | 820 | 4.5 |
+| Perfect ones, and 2 false ones an hour | 811 | 4.1 |
+| Perfect ones, and 4 false ones an hour | 792 | 4.0 |
+| Perfect ones, and 8 false ones an hour | 783 | 3.8 |
+| **No warnings** | **768** | **6.0** |
+| Only false ones, 4 an hour | 750 | 5.7 |
+
+The runs differ by some 15 pens an hour from each other, so small differences mean little. Roughly, a false warning costs 4–5 pens, and a stop
+that is averted saves about 20. Stops last 2–2½ minutes on average, most of them 1–4. About half of them have a cause that a camera sees
+first. No warning helps against the rest.
 
 ### Harmless oddities
 
@@ -293,9 +331,8 @@ false alarm. So there are some here too (`src/sim/oddities.ts`):
 Nothing appears out of nowhere: tools, cloths, tape and hand prints are left by an operator as they shut a
 door they have worked at. The machines' decks also get dusty between cleanings, which is normal too.
 
-Someone sent to look at one takes it along (tape and housings they leave alone) and finds nothing wrong. The panel counts
-those visits as *looked at for nothing*. Each costs the line a little, because the machine stands still while
-the door is open.
+An operator who is warned of one takes it along (tape and housings they leave alone) and answers *nothing found*, and what it
+was. Each of those visits costs output, because the machine stands still while the door is open.
 
 They go in the same log as the early signs, marked `harmless` and with ids of their own. Leave those lines
 out when you count what a detector should have found, and use them to explain its false alarms:
@@ -343,9 +380,11 @@ In simulation (three runs of 28 hours each, all shifts, the first 4 hours left o
 
 | | Good pens an hour | Stops an hour | Cleaned / serviced an hour |
 | --- | --- | --- | --- |
-| Planned maintenance (as it comes) | 799 | 14 | 2.1 / 0.7 |
-| None (`MAINTENANCE=off`) | 646 | 35 | – |
-| Three times as often as it's due | 768 | 11 | 6.2 / 2.1 |
+| Planned maintenance (as it comes) | 768 | 6.0 | 2.0 / 0.7 |
+| None (`MAINTENANCE=off`) | 547 | 13.7 | – |
+| Three times as often as it's due | 763 | 4.6 | 5.8 / 2.1 |
+
+So doing it much more often than it's due avoids some stops, but gains nothing: the machines stand still for that instead.
 
 ## People and shifts
 
@@ -376,19 +415,19 @@ Shifts go by the server's local time. Pick one under **Shift** in the panel (or 
 to see a handover now or to stay on one shift.
 
 **Stops last until someone has fixed them** (`src/sim/repairs.ts`). A fault, jam or alarm has an
-amount of work (10–80 s, `faults` in `src/sim/config.ts`), and it only goes down while an operator
+amount of work (45–200 s, `faults` in `src/sim/config.ts`; changing the label roll or refilling the trays 20–50 s), and it only goes down while an operator
 works behind the open door (also during an E-stop). So a stop lasts longer the further away they
 are, the more they are in the middle of something else, and the busier the crew is. Each operator
 does one thing at a time, then takes the next call behind the same door, unless another has waited
 more than 45 s. Otherwise the oldest call goes first. The panel and the labels say *operator called*
 until someone is at work, and then count down the work left.
 
-No downtime is set per shift: it follows from the above. In simulation (36 hours of each shift, 17–20
-stops an hour) it took this long on average from a stop until someone was at work behind the door:
+No downtime is set per shift: it follows from the above. In simulation (12 hours of each shift, 8–11
+calls an hour) it took this long on average from a stop until someone was at work behind the door:
 
 | Day | Evening | Night |
 | --- | --- | --- |
-| 19 s | 13 s | 12 s |
+| 20 s | 13 s | 11 s |
 
 The night shift is quickest although there are only two of them, because they are already up and
 near the machines. The repair itself takes the same work on every shift.
@@ -453,6 +492,7 @@ backoff.
 | `ws.ts` | WebSocket endpoint `/ws`: viewers, backpressure, pings, incoming messages |
 | `validate.ts` | Checks every message from viewers against the protocol |
 | `http.ts` | Static files (compression, caching), `/healthz`, or Vite's middleware in dev |
+| `api.ts` | The VMS's API: stations and camera warnings (docs/VMS-API.md) |
 | `cameras.ts` | RTSP camera streams: headless Chrome page and ffmpeg per camera, supervised |
 | `mediamtx.ts` | The bundled MediaMTX: config, start, restart |
 
@@ -474,10 +514,11 @@ backoff.
 | `plc.ts` | PLC scan: machine states, batch run-out, fault reporting, station state machines |
 | `commands.ts` | Operator commands and which machine states accept them |
 | `incidents.ts` | Early signs of a stop: what develops or is out of place, what it stops, and putting it right in time |
+| `warnings.ts` | The VMS's warnings: the lamps, who notices them, what comes of it and the operator's answer |
 | `oddities.ts` | What looks unusual but leads to nothing, and who leaves it there |
 | `upkeep.ts` | Dirt and wear, what they make more likely, and cleaning and servicing |
 | `people.ts` | The operators: shifts and how each works, handover, calls, the airlock and guard doors |
-| `guards.ts` | The enclosure's guard doors, and which equipment is behind which |
+| `guards.ts` | The enclosure's guard doors, which equipment is behind which, and the HMIs |
 | `floor.ts`, `cells.ts` | Floor plan: airlock, chairs, desk, test bench, cart, kit rack, walkways and the way between places; the machine bases |
 | `repairs.ts` | Works off robot faults, jams and alarms while an operator is at them |
 | `records.ts` | Finished cycle → new tag + MES records + counters |
@@ -505,7 +546,8 @@ The browser uses only the config, geometry, protocol types and the command table
 | `capture.ts` | Capture mode for the RTSP streams: fixed-rate rendering, optional timestamp, MediaRecorder |
 | `camerafx.ts` | Camera realism: mount offset and shake, lens, motion blur, flicker, gain and sensor noise |
 | `scene.ts` | Per-run variety from the scene seed: lighting presets, mover wear |
-| `people.ts` | Draws the operators: walking, reading the HMI, working, wiping, carrying, sitting, typing |
+| `people.ts` | Draws the operators: walking, reading the handheld HMI, at the HMIs, working, wiping, carrying, sitting, typing |
+| `hmi.ts` | The two HMIs: the screen and the lamp |
 | `enclosure.ts` | Walls, end bays and roof round the line, and the sliding guard doors |
 | `furniture.ts` | The swivel chairs, the desk with its computers, the test bench, the tray cart and the rack with the kits |
 | `hall.ts` | The hall: walls, floor and the airlock door |

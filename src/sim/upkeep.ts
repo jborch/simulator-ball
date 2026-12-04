@@ -13,6 +13,7 @@ import { putRight } from './incidents';
 import { tidy } from './oddities';
 import { type RngState, uniform } from './rng';
 import type { PlantState } from './types';
+import { cleaned } from './warnings';
 
 export type Job = 'clean' | 'service';
 
@@ -104,6 +105,7 @@ export function workOnMachines(p: PlantState, cfg: LineConfig, dt: number): void
     // (Should the same be ordered again at once, that begins when they next look up.)
     p.attended = p.attended.filter((id) => id !== upkeepCall(m.job!, door));
     tidy(p, door, m.job);
+    if (m.job === 'clean') cleaned(p, door, m.before);
     // Whoever goes over a machine comes across what is working loose, and sweeps up the shavings.
     putRight(p, cfg, door, (kind) => m.job === 'service' || kind === 'debris');
     if (m.job === 'clean') m.soiling = uniform(p.upkeep.rng, ...cfg.upkeep.soiling);

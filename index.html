@@ -89,6 +89,22 @@
         <select id="fault-target"></select>
         <button id="fault-inject" class="danger">Inject fault</button>
       </section>
+      <h3 title="What the video system asks for. The lamp on the nearer HMI blinks until an operator notices it, reads the message and goes to look">Camera warnings</h3>
+      <section id="camera-warnings">
+        <div class="row">
+          <select id="warn-command" aria-label="What to ask for"></select>
+          <select id="warn-station" aria-label="Station"></select>
+        </div>
+        <div class="row">
+          <input id="warn-message" type="text" maxlength="120" placeholder="Message (optional)" aria-label="Message" />
+          <button id="warn-send" title="As the video system would: the lamp on the HMI starts to blink">Warn</button>
+        </div>
+        <div id="warnings"></div>
+        <div class="row">
+          <span class="hmi" id="hmi-0" title="HMI1, front">1</span><span class="hmi" id="hmi-1" title="HMI2, back">2</span>
+          <span id="warning-info" class="muted"></span>
+        </div>
+      </section>
       <h3 title="What shows on camera before the line stops. The line's own sensors don't report it, and the operators don't notice it in passing">Early signs</h3>
       <section id="vision">
         <div class="row">
@@ -104,10 +120,6 @@
             <option value="3600">1 hour</option>
           </select>
           <button id="incident-inject" class="danger">Inject</button>
-        </div>
-        <div class="row">
-          <select id="check-cam" aria-label="Station to look at"></select>
-          <button id="check-send" title="As when a camera has shown something: an operator goes there and puts right what they find">Send someone to look</button>
         </div>
         <div class="row">
           <label class="chk" title="They then also happen by themselves now and then"><input type="checkbox" id="incident-natural" /> Also by themselves</label>

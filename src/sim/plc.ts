@@ -13,7 +13,7 @@ import { scanSublines } from './sublines';
 import { scanTrays } from './trays';
 import { leftMover, startJob } from './robot';
 import { copyTag } from './tags';
-import type { Batch, DoorEvent, Op, PlaceOp, PlcState, Robot, SimState, Tag } from './types';
+import type { Batch, DoorEvent, Op, PlaceOp, PlcState, Robot, SimState, StationCode, Tag } from './types';
 
 export function createPlc(cfg: LineConfig): PlcState {
   return {
@@ -68,6 +68,7 @@ export function scanPlc(s: SimState, cfg: LineConfig, dt: number): void {
   scanAlarms(s, cfg);
   scanDoors(s, cfg);
   scanUpkeep(s, cfg);
+  scanWarnings(s, cfg);
   if (plant.estop) return;
   scanSublines(s, cfg);
   scanDial(s, cfg);
@@ -223,6 +224,23 @@ function scanUpkeep(s: SimState, cfg: LineConfig): void {
       if (job) emit(s, { kind: 'station', process: doorDeviceId(cfg, def), code: TEXT[job][k], message: `${def.name}: ${TEXT[job][2]} ${k ? 'done' : 'started'}`, logged: now(s) });
     }
   });
+}
+
+/** Reports what becomes of the video system's warnings: they go through the line's HMIs. */
+function scanWarnings(s: SimState, cfg: LineConfig): void {
+  const ENDED = { fixed: 'warningFixed', nothingFound: 'warningNothingFound', stopped: 'warningTooLate', cancelled: 'warningCancelled' } as const;
+  const { list, closed } = s.plant.warnings;
+  if (!list.length && (!closed.length || closed.at(-1)!.told === 'closed')) return;
+  for (const w of [...closed.filter((x) => x.told !== 'closed'), ...list]) {
+    const state = w.state === 'done' ? 'accepted' : w.state;
+    if (state === w.told) continue;
+    const report = (code: StationCode, message: string) => emit(s, { kind: 'station', process: doorDeviceId(cfg, GUARD_DOORS[w.door]), code, message, logged: now(s) });
+    const what = `${w.command === 'clean' ? 'Clean' : 'Check'} ${w.station}`;
+    if (w.told === null) report('warningRaised', `${what}${w.message ? `: ${w.message}` : ''}`);
+    if (w.told !== 'accepted' && w.acceptedAt !== null) report('warningAccepted', `${what}: accepted`);
+    if (state === 'closed') report(ENDED[w.result!], w.result === 'cancelled' ? `${what}: withdrawn` : `${what}: ${w.note}`);
+    w.told = state;
+  }
 }
 
 /** Reports fault inputs (robot axis faults, feeder jams) as events when they change. */

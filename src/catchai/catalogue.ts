@@ -71,6 +71,12 @@ export const STATION_EVENTS: Record<StationCode, EventSpec> = {
   cleaningDone: { Name: 'Cleaning Done', Severity: Severity.Info },
   serviceStarted: { Name: 'Service Started', Severity: Severity.Info },
   serviceDone: { Name: 'Service Done', Severity: Severity.Info },
+  warningRaised: { Name: 'Camera Warning Raised', Severity: Severity.Warning },
+  warningAccepted: { Name: 'Camera Warning Accepted', Severity: Severity.Info },
+  warningFixed: { Name: 'Camera Warning Fixed', Severity: Severity.Info },
+  warningNothingFound: { Name: 'Camera Warning Nothing Found', Severity: Severity.Info },
+  warningTooLate: { Name: 'Camera Warning Too Late', Severity: Severity.Info },
+  warningCancelled: { Name: 'Camera Warning Cancelled', Severity: Severity.Info },
 };
 
 const itemType = (part: PartType) => part[0].toUpperCase() + part.slice(1);

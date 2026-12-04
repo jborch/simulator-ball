@@ -7,6 +7,7 @@ import type { OddityKind } from './oddities';
 import type { Act } from './people';
 import type { AlarmId, Batch, MachineState, Orienter, Robot, SceneState, SimEvent, SimState, StationStatus, Tag } from './types';
 import type { Job } from './upkeep';
+import type { Warning, WarningCommand, WarningResult, lamp } from './warnings';
 
 export type Command =
   | { type: 'start' }
@@ -28,8 +29,9 @@ export type Command =
    * gradual one takes to develop.
    */
   | { type: 'incident'; kind: IncidentKind; station?: string; seconds?: number }
-  /** Sends an operator to look at a station, e.g. because of what its camera shows (incidents.ts). */
-  | { type: 'check'; station: string }
+  /** A warning as the video system sends it (warnings.ts): it shows on an HMI. And withdrawing one nobody has accepted yet. */
+  | { type: 'warn'; command: WarningCommand; station: string; message?: string }
+  | { type: 'cancelWarning'; id: number }
   /** Whether visible incidents also happen by themselves. */
   | { type: 'incidents'; natural: boolean }
   /** Starts something that looks odd but leads to nothing (oddities.ts), in view of a station's camera or any; and whether they come about by themselves. */
@@ -115,6 +117,21 @@ export interface OddityFrame {
   look: number;
 }
 
+/** A warning from the video system (see Warning in warnings.ts). */
+export interface WarningFrame {
+  id: number;
+  command: WarningCommand;
+  station: string;
+  hmi: number;
+  message: string;
+  state: Warning['state'];
+  /** Once it is closed. */
+  result: WarningResult | null;
+  note: string;
+  /** Sim time it was raised. */
+  t: number;
+}
+
 /** An operator (see Person in people.ts): feet and heading in plan coordinates. */
 export interface PersonFrame {
   id: number;
@@ -146,8 +163,10 @@ export interface Frame {
   /** How many incidents have led to a stop, how many were put right before they did, and whether they happen by themselves. */
   incidentStats: { stops: number; averted: number; natural: boolean };
   oddities: OddityFrame[];
-  /** How many times someone was sent to look for nothing, and whether oddities come about by themselves. */
-  oddityStats: { needless: number; natural: boolean };
+  /** Whether oddities come about by themselves. */
+  oddityStats: { natural: boolean };
+  /** The lamps on the HMIs, the last few closed warnings and the open ones (oldest first), and how many have ended how. */
+  warnings: { lamps: ReturnType<typeof lamp>[]; list: WarningFrame[]; count: Record<WarningResult, number> };
   /** The machines in the order of their doors: how dirty and worn each is, and what is being done (or is to be done) about it. */
   upkeep: { planned: boolean; machines: { dirt: number; wear: number; job: Job | null; left: number }[] };
   /** Loop position of the belt's splice. */
