@@ -71,6 +71,7 @@ environment variables always take precedence over the files.
 | `INCIDENTS` | `on` | `off`: [early signs of a stop](#early-signs-of-a-stop) don't happen by themselves, only when injected |
 | `INCIDENT_RATE` | `1` | How many times as often as usual they happen by themselves (e.g. `3`), for more footage with known faults. Not the oddities |
 | `INCIDENT_RATE_SHIFTS` | all | The shifts `INCIDENT_RATE` holds in, comma-separated (e.g. `night`); in the others they happen as usual |
+| `INCIDENTS_APART` | `off` | `on`: what comes about by itself keeps apart, one early sign or oddity at a time in view of each camera (stations a camera doesn't face count with the nearest one), so a detector's find there can only be the one. One due where a camera already sees something goes to another, or waits a little. Injected ones are not held back |
 | `ODDITIES` | `on` | `off`: [harmless oddities](#harmless-oddities) don't come about by themselves either |
 | `MAINTENANCE` | `on` | `off`: the operators only [clean and service the machines](#cleaning-and-maintenance) when told to |
 | `VMS_API_KEY` | – | Key the video system sends its [camera warnings](#camera-warnings) with. Without one that API is off |
@@ -270,6 +271,24 @@ all the time.
 {"event":"stop","time":"2026-12-02T11:26:41.903Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.9,"after":717.7,"stop":"EM41"}
 {"event":"end","time":"2026-12-02T11:28:30.551Z","id":9,"kind":"oilLeak","station":"EM41","target":"EM41","severity":0.9,"after":826.3,"stop":"EM41","how":"repaired"}
 ```
+
+With camera streams on, the log also says **where each one shows in each camera's picture**, so a detector's finding can be matched to
+the right one, also when two are in view of the same camera at once (`src/view/views.ts`, `src/server/views.ts`). Each feed measures it
+every 2 s, through its own mount and lens, and a `view` line is written when it first shows in a camera, when it moves or grows by more
+than 3 % of the picture, when 20 % more or less of it is hidden, and when it leaves a camera's view. What goes round with a mover (a loose,
+tilted or incomplete pen, a dropped part, a mover that drags) gets one when it comes into view, then at most every 30 s.
+`views` holds every camera that sees it then: `box` is x, y, width and height as fractions of the 1280×720 picture from the top left, around
+all of it, also what is hidden; `visible` is how much of it isn't behind something. A camera that doesn't see it isn't in `views`
+(`{}`: no camera sees it now). Something that hasn't developed far enough to be drawn (a hose that has only just come loose) has no box yet.
+Oddities get them too, marked `harmless`.
+
+```json
+{"event":"view","time":"2026-12-02T11:14:46.100Z","id":9,"kind":"oilLeak","station":"EM41","views":{"cartridge":{"box":[0.517,0.638,0.08,0.161],"visible":0.79}}}
+```
+
+For a few hours of evaluation, `INCIDENTS_APART=on` keeps them apart: one doesn't start by itself in view of a station's camera while
+another one or an oddity is there, and an oddity doesn't start where one is. What goes round with a mover can still pass the other
+cameras on its way; the `view` lines say where it is.
 
 Over the WebSocket the commands are
 `{ "type": "incident", "kind": "oilLeak", "station": "EM41", "seconds": 300 }`,

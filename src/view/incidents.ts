@@ -9,6 +9,7 @@ import { pose } from '../sim/track';
 import { BELT_Y, local, side } from './build';
 import type { Models } from './models';
 import { AssemblyView, type MoverLook, type MoverView, housingPart } from './movers';
+import { shows } from './views';
 
 /** Height of a mover's top plate above the belt (where a dropped part lies). */
 const PLATE_TOP = 0.026;
@@ -67,6 +68,7 @@ export class IncidentsView {
       obj.userData.track = { cls: inc.kind === 'loosePen' ? 'pen' : 'part', id: `incident-${inc.id}` };
       // Comes and goes, wherever it lies: never part of a camera mask (mask.ts).
       obj.userData.maskTransient = true;
+      shows(obj, `incident:${inc.id}`);
       this.items.set(inc.id, obj);
     }
     if (obj.parent !== parent) parent.add(obj);

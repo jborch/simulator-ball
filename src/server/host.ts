@@ -26,6 +26,8 @@ export interface HostOptions {
   incidentRate?: number;
   /** The shifts that rate holds in (INCIDENT_RATE_SHIFTS). Default: all. */
   incidentRateShifts?: readonly Shift[];
+  /** They and the oddities keep apart, one at a time in view of each camera (INCIDENTS_APART). Default: no. */
+  incidentsApart?: boolean;
   /** So do harmless oddities (ODDITIES), and the operators clean and service the machines when it is due (MAINTENANCE). Default: yes. */
   oddities?: boolean;
   maintenance?: boolean;
@@ -125,6 +127,7 @@ export class LineHost {
       incidents: options.incidents,
       incidentRate: options.incidentRate,
       incidentRateShifts: options.incidentRateShifts,
+      incidentsApart: options.incidentsApart,
       oddities: options.oddities,
       maintenance: options.maintenance,
     });

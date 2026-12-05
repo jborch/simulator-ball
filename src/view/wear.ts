@@ -6,6 +6,7 @@ import type { GradualKind } from '../sim/incidents';
 import type { Frame } from '../sim/protocol';
 import { mat } from './build';
 import { finish } from './hardware';
+import { shows } from './views';
 
 /** How far a gradual incident has developed on a piece of equipment, 0..1. */
 export const wearOf = (f: Frame, kind: GradualKind, target: string): number => f.incidents.find((x) => x.kind === kind && x.target === target)?.k ?? 0;
@@ -37,8 +38,10 @@ class Shape {
 /** The air line to a gripper, out of its clips: a loop that hangs lower and lower beside the tool. */
 export class LooseHose {
   private readonly shape: Shape;
-  constructor(parent: THREE.Object3D) {
+  /** `key`: what it shows, for the incident views (views.ts). */
+  constructor(parent: THREE.Object3D, key: string) {
     this.shape = new Shape(parent, finish.pipe);
+    shows(this.shape.mesh, key);
   }
   /** `top`: the gland on the carriage; `tool`: the height of the tool's port. */
   update(k: number, top: number, tool: number, t: number): void {
@@ -71,6 +74,7 @@ export class OilLeak {
   constructor(
     parent: THREE.Object3D,
     private readonly at: { x: number; z: number; top: number; foot: number; width: number },
+    key: string,
   ) {
     const { x, z, foot, width } = at;
     for (let i = 0; i < 5; i++) {
@@ -97,6 +101,7 @@ export class OilLeak {
     this.puddle = new THREE.Mesh(new THREE.ShapeGeometry(pool).rotateX(-Math.PI / 2), OIL);
     this.puddle.position.set(x, foot, z + 0.02);
     parent.add(this.puddle);
+    for (const m of [this.puddle, ...this.runs.map((r) => r.mesh)]) shows(m, key);
   }
   update(k: number): void {
     const height = this.at.top - this.at.foot;
@@ -116,7 +121,7 @@ export class Debris {
   private readonly curls: THREE.InstancedMesh;
   private static readonly N = 220;
   /** `spots`: where they gather, station-local (a, y, r) with how far they spread. */
-  constructor(parent: THREE.Object3D, spots: { a: number; y: number; r: number; da: number; dr: number }[]) {
+  constructor(parent: THREE.Object3D, spots: { a: number; y: number; r: number; da: number; dr: number }[], key: string) {
     this.curls = new THREE.InstancedMesh(new THREE.TorusGeometry(0.0034, 0.00085, 5, 10, 4.2), SHAVING, Debris.N);
     this.curls.castShadow = true;
     this.curls.frustumCulled = false;
@@ -133,6 +138,7 @@ export class Debris {
       this.curls.setMatrixAt(i, m);
     }
     parent.add(this.curls);
+    shows(this.curls, key);
   }
   update(k: number): void {
     this.curls.count = Math.round(Debris.N * Math.min(1, k * k * 0.7 + k * 0.3));
@@ -143,8 +149,9 @@ export class Debris {
 /** The liner of the label roll off its rollers: a loop of it hangs down in front of the applicator. */
 export class LabelWeb {
   private readonly shape: Shape;
-  constructor(parent: THREE.Object3D) {
+  constructor(parent: THREE.Object3D, key: string) {
     this.shape = new Shape(parent, LINER);
+    shows(this.shape.mesh, key);
   }
   /** Between the roll and the rewind, at (x, y) in the applicator's own frame. */
   update(k: number, from: [number, number], to: [number, number], z: number, t: number): void {
@@ -191,12 +198,13 @@ export class LabelWeb {
 export class OpenSplice {
   private readonly flaps: { pivot: THREE.Group; dir: number }[] = [];
   private readonly gaps: THREE.Mesh[] = [];
-  constructor(parent: THREE.Object3D, strands: [number, number][]) {
+  constructor(parent: THREE.Object3D, strands: [number, number][], key: string) {
     for (const [r0, r1] of strands) {
       const w = r1 - r0;
       const gap = new THREE.Mesh(new THREE.PlaneGeometry(1, w).rotateX(-Math.PI / 2), mat(0x070808, { roughness: 1 }));
       gap.position.set(0, 0.0004, -(r0 + r1) / 2);
       parent.add(gap);
+      shows(gap, key);
       this.gaps.push(gap);
       for (const dir of [-1, 1]) {
         // Hinged where the belt is still sound, the torn edge up.
@@ -214,6 +222,7 @@ export class OpenSplice {
           pivot.add(thread);
         }
         parent.add(pivot);
+        shows(pivot, key);
         this.flaps.push({ pivot, dir });
       }
     }

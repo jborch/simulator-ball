@@ -488,7 +488,7 @@ export class HousingDialView {
     const fd = f.feeders.find((x) => x.id === d.feeder);
     this.feeder.update(fd?.items ?? [], fd?.jam ?? 0, t, f.counters.bins, f.attended.includes(fd?.id ?? ''), wearOf(f, 'crookedPart', fd?.id ?? ''), fd?.odd);
     const web = wearOf(f, 'labelWeb', 'label');
-    if (web > 0 || this.web) (this.web ??= new LabelWeb(this.applicator)).update(web, [-0.014, 0.08], [0.026, 0.09], -0.0135, t);
+    if (web > 0 || this.web) (this.web ??= new LabelWeb(this.applicator, 'labelWeb:label')).update(web, [-0.014, 0.08], [0.026, 0.09], -0.0135, t);
     const { slots, odd, labels, turn, active } = f.dial;
     this.disc.rotation.y = (turn * 2 * Math.PI) / d.nests;
     this.housings.forEach((h, pos) => {

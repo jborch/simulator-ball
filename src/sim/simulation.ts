@@ -29,6 +29,8 @@ export interface SimOptions {
   incidentRate?: number;
   /** The shifts that rate holds in; in the others they happen as often as the config says. Default: all. */
   incidentRateShifts?: readonly Shift[];
+  /** What comes about by itself keeps apart: one visible incident or oddity at a time in view of each camera (see apart.ts). Default: no. */
+  incidentsApart?: boolean;
   /** So do harmless oddities. Default: yes. */
   oddities?: boolean;
   /** The operators clean and service the machines when it is due (with faults on). Default: yes. */
@@ -71,6 +73,7 @@ export class Simulation {
     this.incidentRate = rate;
     this.incidentRateShifts = opts.incidentRateShifts ?? null;
     this.applyIncidentRate();
+    this.state.plant.incidents.apart = opts.incidentsApart ?? false;
     this.state.plant.oddities.natural = opts.oddities ?? true;
     this.state.plant.upkeep.planned = opts.maintenance ?? true;
     this.stepsPerScan = Math.round(this.cfg.plcScan / this.cfg.plantDt);

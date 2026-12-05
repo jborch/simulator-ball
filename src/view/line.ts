@@ -234,7 +234,7 @@ export class LineView {
     this.beltTex.offset.y = -this.beltTravel / RIB;
     const sp = pose(this.cfg.track, at % this.L);
     const open = wearOf(sample.a, 'beltSplice', 'belt');
-    if (open > 0 || this.openSplice) (this.openSplice ??= new OpenSplice(this.seam, STRANDS)).update(open);
+    if (open > 0 || this.openSplice) (this.openSplice ??= new OpenSplice(this.seam, STRANDS, 'beltSplice:belt')).update(open);
     this.seam.position.set(sp.x, BELT_Y - 0.0016, -sp.y);
     this.seam.rotation.y = sp.heading;
 

@@ -12,6 +12,8 @@ declare global {
     __cameraChunk?: (base64: string) => Promise<void>;
     /** Exposed when the server relays object boxes (RTSP_OBJECTS=1); see oracle.ts. */
     __cameraObjects?: (json: string) => Promise<void>;
+    /** Exposed when the server logs where incidents show (INCIDENT_LOG); see views.ts. */
+    __cameraViews?: (json: string) => Promise<void>;
     /** Exposed by the server's page that renders a camera's mask (`mask=1`): the PNG, in base64. */
     __cameraMask?: (base64: string, seed: number) => Promise<void>;
   }

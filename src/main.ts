@@ -10,6 +10,7 @@ import { CameraFx } from './view/camerafx';
 import { Hud } from './view/hud';
 import { IncidentsView } from './view/incidents';
 import { MaskCollector, MaskRender } from './view/mask';
+import { IncidentViews } from './view/views';
 import { FrameBuffer } from './view/interp';
 import { LineView } from './view/line';
 import { loadModels } from './view/models';
@@ -95,7 +96,26 @@ function reportObjects(camera: THREE.Camera): void {
   lastObjects = now;
   void send(JSON.stringify({ time: new Date(now).toISOString(), objects: visibleObjects(stage.scene, camera) }));
 }
-if (fx) fx.onPosed = reportObjects;
+// Incident views: where each visible incident and oddity shows in this feed, every 2 s, for the
+// incident log (see views.ts). Only when the server asks for them (INCIDENT_LOG is set).
+const views = capture && !mask ? new IncidentViews(stage.renderer, stage.scene) : null;
+let lastViews = 0;
+let current: Frame | null = null;
+function reportViews(camera: THREE.Camera): void {
+  const send = window.__cameraViews;
+  const now = Date.now();
+  // One of them every 250 ms, round and round: each is measured every couple of seconds, and no
+  // frame of the feed waits for more than one.
+  if (!send || !views || !current || now - lastViews < 250) return;
+  lastViews = now;
+  const lens = fx ? (x: number, y: number) => fx.lensPoint(x, y) : (x: number, y: number): [number, number] => [x, y];
+  void send(JSON.stringify({ time: new Date(now).toISOString(), views: views.measure(camera, current.incidents, current.oddities, lens) }));
+}
+if (fx)
+  fx.onPosed = (camera) => {
+    reportObjects(camera);
+    reportViews(camera);
+  };
 const bounds = line.bounds();
 const monitor = new Monitor(LINE, stage, () => bounds, sideInset);
 new ResizeObserver(() => monitor.insetChanged()).observe(side);
@@ -130,6 +150,7 @@ function loop() {
   const sample = frames.sample(now);
   if (sample) {
     simT = sample.t;
+    current = sample.b;
     if (!mask) scene.update(sample.b);
     people.update(sample, dt);
     furniture.update(sample);
@@ -155,7 +176,10 @@ function loop() {
       mask.render.restore();
     }
   } else stage.render();
-  if (capture && !fx) reportObjects(stage.camera);
+  if (capture && !fx) {
+    reportObjects(stage.camera);
+    reportViews(stage.camera);
+  }
   feed?.frame();
   if (!capture) requestAnimationFrame(loop);
 }
