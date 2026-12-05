@@ -8,7 +8,7 @@ import { type OddityChange, stepOddities } from './oddities';
 import type { Command, Frame } from './protocol';
 import { createPeople, shiftAt, stepPeople, updateScene } from './people';
 import { stepWarnings } from './warnings';
-import type { SceneState, SimEvent, SimState } from './types';
+import type { SceneState, Shift, SimEvent, SimState } from './types';
 
 export interface SimOptions {
   seed?: number;
@@ -25,6 +25,10 @@ export interface SimOptions {
   localOffsetMs?: number;
   /** Visible incidents happen by themselves (with faults on). Default: yes. */
   incidents?: boolean;
+  /** How many times as often as the config says they do (> 0). Default: 1. */
+  incidentRate?: number;
+  /** The shifts that rate holds in; in the others they happen as often as the config says. Default: all. */
+  incidentRateShifts?: readonly Shift[];
   /** So do harmless oddities. Default: yes. */
   oddities?: boolean;
   /** The operators clean and service the machines when it is due (with faults on). Default: yes. */
@@ -38,6 +42,9 @@ export class Simulation {
   private acc = 0;
   private tick = 0;
   private readonly stepsPerScan: number;
+  private readonly watchers: (() => void)[] = [];
+  private readonly incidentRate: number;
+  private readonly incidentRateShifts: readonly Shift[] | null;
 
   constructor(opts: SimOptions = {}) {
     this.cfg = opts.cfg ?? LINE;
@@ -59,6 +66,11 @@ export class Simulation {
       mes: { identifiers: {}, good: 0, rejected: 0, rejectsByCause: {}, movers: {}, retests: 0, events: [] },
     };
     this.state.plant.incidents.natural = opts.incidents ?? true;
+    const rate = opts.incidentRate ?? 1;
+    if (!(rate > 0 && Number.isFinite(rate))) throw new Error(`the incident rate must be a number above 0, got ${rate}`);
+    this.incidentRate = rate;
+    this.incidentRateShifts = opts.incidentRateShifts ?? null;
+    this.applyIncidentRate();
     this.state.plant.oddities.natural = opts.oddities ?? true;
     this.state.plant.upkeep.planned = opts.maintenance ?? true;
     this.stepsPerScan = Math.round(this.cfg.plcScan / this.cfg.plantDt);
@@ -78,8 +90,20 @@ export class Simulation {
       if (++this.tick % this.stepsPerScan === 0) {
         scanPlc(this.state, this.cfg, this.cfg.plcScan);
         this.stepHall(this.cfg.plcScan);
+        this.applyIncidentRate();
+        for (const watch of this.watchers) watch();
       }
     }
+  }
+
+  private applyIncidentRate(): void {
+    const { shift } = this.state.scene;
+    this.state.plant.incidents.rate = !this.incidentRateShifts || this.incidentRateShifts.includes(shift) ? this.incidentRate : 1;
+  }
+
+  /** Calls `fn` after every PLC scan, e.g. to follow what the PLC reports as it changes. It must only look. */
+  watch(fn: () => void): void {
+    this.watchers.push(fn);
   }
 
   /** The hall around the line: the shift, its lighting and the operators. */

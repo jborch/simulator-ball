@@ -32,6 +32,8 @@
 //   SCENE_SHIFT       clock, day, evening or night (default clock: by the server's local time)
 //   SCENE_LIGHTING    shift, day, evening, night or dim (default shift: follows the shift)
 //   INCIDENTS         off: no early signs of a stop come about by themselves (default on)
+//   INCIDENT_RATE     how many times as often as usual they do, a number above 0 (default 1; not the oddities)
+//   INCIDENT_RATE_SHIFTS  the shifts INCIDENT_RATE holds in, comma-separated, e.g. `night` (default all)
 //   ODDITIES          off: nor anything that looks odd but is harmless (default on; see src/sim/oddities.ts)
 //   MAINTENANCE       off: the operators don't clean or service the machines on their own (default on; see src/sim/upkeep.ts)
 //   INCIDENT_LOG      append each visible incident's and oddity's start and end to this file (JSON lines)
@@ -43,8 +45,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CATCHAI_URL } from '../catchai/api';
 import { CAMERAS, OVERVIEW } from '../view/cameras';
-import { LIGHTINGS, type SceneState, SHIFTS } from '../sim/types';
+import { LIGHTINGS, type SceneState, type Shift, SHIFTS } from '../sim/types';
 import { createApi } from './api';
+import { Chrome } from './chrome';
+import { CameraMasks } from './masks';
 import { CameraStreams, parseCameraList, REALISTIC_BITRATE_KBPS, redact as redactUrl, STREAM } from './cameras';
 import { LineHost } from './host';
 import { createHttpServer, type HttpOptions } from './http';
@@ -85,6 +89,14 @@ function choice<T extends string>(name: string, allowed: T[]): T | undefined {
 const shift = choice<SceneState['shiftMode']>('SCENE_SHIFT', ['clock', ...SHIFTS]);
 const lighting = choice<SceneState['lightingMode']>('SCENE_LIGHTING', ['shift', ...LIGHTINGS]);
 const incidents = choice('INCIDENTS', ['on', 'off']) !== 'off';
+const incidentRate = env.INCIDENT_RATE ? Number(env.INCIDENT_RATE) : 1;
+if (!(Number.isFinite(incidentRate) && incidentRate > 0)) {
+  throw new Error(`INCIDENT_RATE must be a number above 0 (1 is the usual rate, 2 twice as often), got "${env.INCIDENT_RATE}"`);
+}
+const incidentRateShifts = env.INCIDENT_RATE_SHIFTS ? env.INCIDENT_RATE_SHIFTS.split(',').map((s) => s.trim()) : undefined;
+if (incidentRateShifts?.some((s) => !(SHIFTS as string[]).includes(s))) {
+  throw new Error(`INCIDENT_RATE_SHIFTS must be shifts from ${SHIFTS.join(', ')}, comma-separated, got "${env.INCIDENT_RATE_SHIFTS}"`);
+}
 const oddities = choice('ODDITIES', ['on', 'off']) !== 'off';
 const maintenance = choice('MAINTENANCE', ['on', 'off']) !== 'off';
 const incidentLog = env.INCIDENT_LOG ? path.resolve(env.INCIDENT_LOG) : null;
@@ -92,15 +104,27 @@ const host = new LineHost({
   catchai: { url: catchaiUrl, apiKey, noAuth, enabled: !!apiKey || noAuth, timeOffsetHours },
   scene: { seed: sceneSeed, shift, lighting },
   incidents,
+  incidentRate,
+  incidentRateShifts: incidentRateShifts as Shift[] | undefined,
   oddities,
   maintenance,
   onIncident: incidentLog ? (r) => appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`)) : undefined,
   log,
 });
+if (incidentRate !== 1) log(`visible incidents come about ${incidentRate} times as often as usual (INCIDENT_RATE)${incidentRateShifts ? ` on the ${incidentRateShifts.join(', ')} shift` : ''}${incidents ? '' : ', but INCIDENTS is off'}`);
 if (incidentLog) log(`visible incidents logged to ${incidentLog}`);
 
+// The headless Chrome that renders the camera streams and the camera masks; the browser loads the
+// app from this server, over loopback unless bound to one interface.
+const chrome = new Chrome({ args: env.RTSP_CHROME_ARGS?.split(/\s+/).filter(Boolean), log });
+const local = hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname;
+const appUrl = `http://${local.includes(':') ? `[${local}]` : local}:${port}`;
+const realism = env.CAMERA_REALISM !== 'off';
+const masks = new CameraMasks({ chrome, appUrl, realism, seed: () => host.sim.state.scene.seed, log });
+
 const vmsKey = env.VMS_API_KEY || undefined;
-const httpOpts: HttpOptions = { log: env.LOG_REQUESTS === '1' ? log : undefined, api: createApi(host, { key: vmsKey, log }) };
+const MASKS_AFTER_MS = 60_000;
+const httpOpts: HttpOptions = { log: env.LOG_REQUESTS === '1' ? log : undefined, api: createApi(host, { key: vmsKey, log, masks, realism }) };
 let vite: import('vite').ViteDevServer | null = null;
 if (dev) {
   // Vite is created after the HTTP server (its HMR socket shares it), so route through a holder.
@@ -138,23 +162,20 @@ async function startCameraStreams(): Promise<void> {
     await mediamtx.start();
     publishUrl = `rtsp://127.0.0.1:${rtspPort}`;
   }
-  const realism = env.CAMERA_REALISM !== 'off';
   const bitrateKbps = Number(env.RTSP_BITRATE_KBPS || (realism ? REALISTIC_BITRATE_KBPS : STREAM.bitrateKbps));
   if (!Number.isFinite(bitrateKbps) || bitrateKbps < 100 || bitrateKbps > 50_000) throw new Error(`RTSP_BITRATE_KBPS must be 100–50000, got "${env.RTSP_BITRATE_KBPS}"`);
   log(`cameras: realism ${realism ? 'on' : 'off'}, ${bitrateKbps} kbit/s`);
   const ffmpegPath = env.FFMPEG_PATH || (await import('ffmpeg-static')).default;
   if (!ffmpegPath) throw new Error('no ffmpeg for this platform; set FFMPEG_PATH');
-  // The browser loads the app from this server, over loopback unless bound to one interface.
-  const local = hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname;
   cameras = new CameraStreams({
     cameras: streamCameras,
-    appUrl: `http://${local.includes(':') ? `[${local}]` : local}:${port}`,
+    appUrl,
     publishUrl,
     timestamp: env.RTSP_TIMESTAMP === '1',
     realism,
     bitrateKbps,
     ffmpegPath,
-    chromeArgs: env.RTSP_CHROME_ARGS?.split(/\s+/).filter(Boolean),
+    chrome,
     // Ground-truth object boxes per camera, relayed to viewers (RTSP_OBJECTS=1; for VMS demos).
     onObjects: env.RTSP_OBJECTS === '1' ? (camera, time, objects) => host.relayObjects(camera, time, objects) : undefined,
     log,
@@ -169,6 +190,8 @@ server.listen(port, hostname, () => {
   log(`${dev ? 'Development' : 'Production'} server on http://${hostname === '0.0.0.0' ? 'localhost' : hostname}:${port}`);
   log(apiKey || noAuth ? `CATCH.AI reporting on: ${catchaiUrl}${apiKey ? '' : ' (no authentication)'}` : 'CATCH.AI reporting off (no CATCHAI_API_KEY)');
   log(vmsKey ? 'camera warnings: the API is on (/api/warnings)' : 'camera warnings: the API is off (no VMS_API_KEY)');
+  // The VMS will want the camera masks: make them once the line (and the feeds) have got going.
+  if (vmsKey) setTimeout(() => masks.prepare(), MASKS_AFTER_MS).unref();
   if (streamCameras.length) {
     startCameraStreams().catch((err) => {
       log(`RTSP camera streams not started: ${(err as Error).message}`);
@@ -178,7 +201,7 @@ server.listen(port, hostname, () => {
 });
 // Don't leave MediaMTX or ffmpeg running if Node goes down (Puppeteer does the same for Chrome).
 process.on('exit', () => {
-  cameras?.stopNow();
+  cameras?.stop();
   mediamtx?.stop();
 });
 
@@ -190,7 +213,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     stopping = true;
     log(`${signal} received, shutting down`);
     host.stop();
-    void cameras?.stop();
+    cameras?.stop();
+    masks.stop();
+    void chrome.close();
     mediamtx?.stop();
     for (const ws of wss.clients) ws.close(1012, 'server restarting'); // viewers reconnect
     void vite?.close();

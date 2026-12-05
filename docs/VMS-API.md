@@ -44,11 +44,14 @@ What a warning can be about. Read it when configuring cameras, not for every war
 ```json
 {
   "line": "L07",
+  "mounting": "7-ra6805ab7",
   "stations": [
     { "id": "EM40", "name": "Mount housing", "door": "DOOR5", "machine": "Housing", "camera": "housing" },
     { "id": "EM31", "name": "Label assembly", "door": "DOOR5", "machine": "Housing", "camera": null }
   ],
-  "cameras": [{ "id": "housing", "title": "Housing · EM30–EM32 label dial, EM40 snap", "station": "EM40" }]
+  "cameras": [
+    { "id": "housing", "title": "Housing · EM30–EM32 label dial, EM40 snap", "station": "EM40", "doors": ["DOOR5", "DOOR6"], "mask": "/api/cameras/housing/mask.png" }
+  ]
 }
 ```
 
@@ -56,6 +59,13 @@ What a warning can be about. Read it when configuring cameras, not for every war
 station it looks at. That station is the right one to warn about unless you know better: the operator looks at everything
 within about a metre of it, and at the rest of the machine behind the same door. `stations[].camera` is set only
 for the station a camera is aimed at.
+
+`cameras[].doors` are the guard doors the camera sees part of, the one in the middle of the picture first: an operator at any of them
+may show up in it (see [`/api/line/state`](#get-apilinestate)). `cameras[].mask` is where its [mask](#get-apicamerasidmaskpng) is.
+
+`mounting` names how the cameras hang. As long as it stays the same, so do the framing of every camera and the masks. When it changes
+(the cameras have been moved, or the line was started with another scene seed), what you have learnt about the pictures no longer holds:
+fetch the masks again, and record new footage of normal running. Store it with what you have learnt, and compare it when you connect.
 
 ### `POST /api/warnings`
 
@@ -105,6 +115,78 @@ One warning. `404` if the line has been restarted, or 500 others have been close
 
 Withdraws a warning that nobody has accepted yet, e.g. because what it was about has gone, or a user has marked it as normal. No body.
 Answers with the warning (`200`, also if it was withdrawn already), or `409` once an operator has accepted it: then leave it to them.
+
+### `GET /api/line/state`
+
+Whether the line runs, what each station is doing and which guard doors are open, as the line's PLC would give it to a VMS over OPC UA.
+It is for not judging what can't be judged: a station that stands still, or whose door is open with someone at it, looks different
+from one that works, and that is not an anomaly. It says what the PLC knows and nothing more: never why a station stands still,
+nor anything the cameras might see.
+
+```json
+{
+  "line": "L07",
+  "state": "Execute",
+  "running": true,
+  "since": "2026-12-03T19:40:12.310Z",
+  "stations": [{ "id": "EM40", "state": "doorOpen", "since": "2026-12-03T19:44:27.300Z", "door": "DOOR5" }],
+  "doors": [{ "id": "DOOR5", "open": true, "since": "2026-12-03T19:44:27.300Z" }],
+  "cursor": "mx7yqip4.212"
+}
+```
+
+| Field | |
+| --- | --- |
+| `state` | The line's state, by the names of PackML: `Stopped`, `Starting`, `Execute`, `Completing`, `Complete`, `Stopping`, `Holding`, `Held`, `Aborted` (after an E-stop). New ones may be added |
+| `running` | `state` is `Execute`. Only then is a picture of a working line to be expected |
+| `since` | When it came to this state |
+| `stations[].id` | The stations with a state of their own in the PLC: those of `/api/stations` where the movers stop on the belt. The rest of `/api/stations` (the dial EM30–EM32, EM00, EM10, EM13, EM61) are parts of a machine: go by its door |
+| `stations[].state` | `running`: working, or between movers. `waiting`: for parts, or for room further on, for 2 s or more (it often waits a moment, which is part of running). `stopped`: the line isn't running here. `fault`: a robot has stopped with a fault. `doorOpen`: its guard door is open, so its robots stand still. New ones may be added: treat one you don't know as not running |
+| `stations[].since` | When it came to this state. For `waiting`: when it began to wait, not 2 s later |
+| `stations[].door` | The guard door in front of it, as in `/api/stations` |
+| `doors[]` | Every guard door, `open` or shut, and `since` when; `since` is `null` for one that hasn't moved since the line was started |
+| `cursor` | Where to follow the changes from (below) |
+
+### `GET /api/line/events?after=<cursor>`
+
+What of that has changed since the cursor, oldest first, and the next cursor. Rather than asking for the state again and again,
+read it once and then follow this:
+
+```json
+{
+  "cursor": "mx7yqip4.215",
+  "reset": false,
+  "events": [
+    { "kind": "door", "id": "DOOR5", "open": false, "at": "2026-12-03T19:45:08.860Z" },
+    { "kind": "station", "id": "EM40", "state": "running", "at": "2026-12-03T19:45:08.860Z" },
+    { "kind": "line", "id": "L07", "state": "Held", "at": "2026-12-03T19:46:30.120Z" }
+  ]
+}
+```
+
+`kind` is `line`, `station` or `door`, and `id` the line's, station's or door's id. A door has `open`, the others `state`, with the same
+values as in the state. `at` is when it happened (for `waiting`: when it began, so it can be up to 2 s earlier than the change before it).
+In ordinary running there are a few a minute. The states are read every 10 ms, so one that lasts less than that (the line passing
+through `Holding` on its way to `Held`, say) may not show.
+
+Ask every 1–2 s, and leave `after` out the first time (or take the `cursor` of `/api/line/state`). A change reaches you at most that late,
+so allow for it: e.g. don't judge a station for a couple of seconds after it has started again. `reset: true` means that your cursor is
+no good any more, because the line has been restarted since or more than 2000 changes have happened: you then get all that are kept.
+Read `/api/line/state` again then.
+
+### `GET /api/cameras/{id}/mask.png`
+
+Which parts of the camera's picture are not machine, as an engineer setting up the cameras would mark them once: a PNG of the
+same size as the picture (1280 × 720), **white where there is no machine** (the hall, its floor, the walls and glass of the enclosure,
+the HMIs) and black where there is (the machines' tables and what stands on them, the belt and the movers, wherever the robots move).
+Leave the white out of the analysis. It lines up with the picture pixel for pixel, lens distortion included.
+
+What comes and goes on the machine (dirt, things lying about, people's hands at an open door) is not in it: the machine under it stays black.
+People pass in the white parts, and an open guard door shows the hall behind it; `/api/line/state` says which doors are open.
+
+It is made for the current `mounting` from a minute of the line running (so that it covers where the robots move), one camera after
+the other, starting a minute after the simulator has started: all five are ready after about six minutes of running. Until a mask is
+ready the answer is `503` with `Retry-After: 60`: ask again then. Fetch it once per mounting and keep it, not for every frame.
 
 ## A warning
 
@@ -169,7 +251,8 @@ Answers with the warning (`200`, also if it was withdrawn already), or `409` onc
 - **Wait after an answer.** After `fixed` the picture changes; let the analyzer settle for a minute. After `nothingFound`, don't warn about the same spot
   again until it looks clearly worse, or a user has looked at it.
 - **Don't warn of stops.** The line knows when it stands still, and an operator has been called already. The same goes for people in the picture,
-  open guard doors, and machines that wait.
+  open guard doors, and machines that wait. [`/api/line/events`](#get-apilineeventsaftercursor) says which stations those are, and the
+  [masks](#get-apicamerasidmaskpng) where in the picture people walk.
 - **`clean`** is for a machine that is dirty, not for a thing that lies there. Once every few hours per machine is the most it makes sense.
 
 ### Where in the VMS repository

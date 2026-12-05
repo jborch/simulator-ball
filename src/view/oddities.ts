@@ -9,7 +9,7 @@ import { SPOTS } from '../sim/oddities';
 import type { Frame, OddityFrame } from '../sim/protocol';
 import { pose } from '../sim/track';
 import { BELT_Y, TABLE, local, mat, v3 } from './build';
-import type { EnclosureView } from './enclosure';
+import { type EnclosureView, PANEL_TOP } from './enclosure';
 import { batch, block, finish, round } from './hardware';
 import type { StationView } from './station';
 
@@ -199,7 +199,10 @@ export class OdditiesView {
     for (const x of f.oddities) {
       if (x.kind === 'lot' || this.items.has(x.id)) continue;
       const obj = this.make(x);
-      if (obj) this.items.set(x.id, obj);
+      if (!obj) continue;
+      // Comes and goes, wherever it is put: never part of a camera mask (mask.ts).
+      obj.userData.maskTransient = true;
+      this.items.set(x.id, obj);
     }
     for (const [id, obj] of this.items) {
       if (f.oddities.some((x) => x.id === id)) continue;
@@ -214,7 +217,8 @@ export class OdditiesView {
     if (x.kind === 'smudge') {
       const pane = this.enclosure.leaf(x.door, x.leaf);
       const m = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), handPrint());
-      m.position.set((x.look - 0.5) * pane.width * 0.6, -0.17 + 0.16 * ((x.look * 7) % 1), 0);
+      // On the glass, just above the steel: where a hand pushes the leaf open or shut.
+      m.position.set((x.look - 0.5) * pane.width * 0.6, PANEL_TOP - pane.group.position.y + 0.12 + 0.12 * ((x.look * 7) % 1), 0);
       m.rotation.z = (((x.look * 13) % 1) - 0.5) * 1.1;
       m.renderOrder = 1;
       pane.group.add(m);

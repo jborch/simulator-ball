@@ -1,9 +1,12 @@
 // Fixed monitoring cameras "installed" on the line. Positions are given in station-local
 // coordinates (a along travel, y up from the belt surface, r outward from the belt; see build.ts),
-// so they stay on their station if the layout changes. The station cameras stand on low posts
-// inside the loop (cameramounts.ts) at about mover height and look level across the belt, like
-// inspection cameras: they see each mover's side number label and the pen's DataMatrix, which both
-// face the inside of the loop, with the robots, feeders and nests behind.
+// so they stay on their station if the layout changes. The station cameras stand on posts inside
+// the loop (cameramounts.ts), close to their station and a hand's width above the movers, and look
+// down across the belt at the deck, like inspection cameras: they see each mover's side number
+// label and the pen's DataMatrix, which both face the inside of the loop, with the robots, feeders
+// and nests behind, and behind those mostly the steel lower panels of the enclosure (enclosure.ts)
+// rather than the room beyond. Where they look is fixed here; how each one sits on its mount
+// differs a little per scene seed (camerafx.ts).
 import * as THREE from 'three';
 import type { LineConfig } from '../sim/config';
 import { pose } from '../sim/track';
@@ -30,40 +33,40 @@ export const CAMERAS: CameraDef[] = [
     name: 'Infeed',
     title: 'Infeed · EM10 spring check, EM11 body load + spring, EM12 spring angle',
     fov: 46,
-    mount: { station: 'EM11', a: 0.32, y: 0.17, r: -0.64 },
-    aim: { station: 'EM11', a: 0.32, y: 0.15, r: 0.1 },
+    mount: { station: 'EM11', a: 0.32, y: 0.3, r: -0.48 },
+    aim: { station: 'EM11', a: 0.32, y: 0.13, r: 0.3 },
   },
   {
     id: 'springbase',
     name: 'Spring base',
     title: 'Spring base · EM13 orienter, EM14A–D presses (4-up), EM15 hook check',
     fov: 54,
-    mount: { station: 'EM14B', a: 0.12, y: 0.17, r: -0.66 },
-    aim: { station: 'EM14B', a: 0.12, y: 0.15, r: 0.1 },
+    mount: { station: 'EM14B', a: 0.12, y: 0.32, r: -0.55 },
+    aim: { station: 'EM14B', a: 0.12, y: 0.19, r: 0.3 },
   },
   {
     id: 'cartridge',
     name: 'Cartridge',
     title: 'Cartridge · EM00 de-nesting into collets, EM41 cartridge insertion',
     fov: 50,
-    mount: { station: 'EM41', a: 0.05, y: 0.17, r: -0.45 },
-    aim: { station: 'EM41', a: 0.05, y: 0.15, r: 0.45 },
+    mount: { station: 'EM41', a: 0.05, y: 0.3, r: -0.42 },
+    aim: { station: 'EM41', a: 0.05, y: 0.08, r: 0.5 },
   },
   {
     id: 'housing',
     name: 'Housing',
     title: 'Housing · EM30–EM32 label dial, EM40 snap',
     fov: 46,
-    mount: { station: 'EM40', a: -0.05, y: 0.17, r: -0.5 },
-    aim: { station: 'EM40', a: -0.05, y: 0.15, r: 0.3 },
+    mount: { station: 'EM40', a: -0.05, y: 0.3, r: -0.42 },
+    aim: { station: 'EM40', a: -0.05, y: 0.09, r: 0.35 },
   },
   {
     id: 'outfeed',
     name: 'Outfeed',
     title: 'Outfeed · EM60 tray packing (32 per tray), EM61 tray inspection, stack and reject rack',
     fov: 50,
-    mount: { station: 'EM60', a: 0.12, y: 0.17, r: -0.68 },
-    aim: { station: 'EM60', a: 0.12, y: 0.14, r: 0.05 },
+    mount: { station: 'EM60', a: 0.12, y: 0.3, r: -0.52 },
+    aim: { station: 'EM60', a: 0.12, y: 0.13, r: 0.3 },
   },
 ];
 

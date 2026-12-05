@@ -69,6 +69,8 @@ environment variables always take precedence over the files.
 | `SCENE_SHIFT` | `clock` | `clock` (the server's local time), `day`, `evening` or `night`. See [people and shifts](#people-and-shifts) |
 | `SCENE_LIGHTING` | `shift` | `shift` (follows the shift), `day`, `evening`, `night` or `dim`. Fix it (e.g. `day`) for vision runs that shouldn't see the light change at 06, 14 and 22 |
 | `INCIDENTS` | `on` | `off`: [early signs of a stop](#early-signs-of-a-stop) don't happen by themselves, only when injected |
+| `INCIDENT_RATE` | `1` | How many times as often as usual they happen by themselves (e.g. `3`), for more footage with known faults. Not the oddities |
+| `INCIDENT_RATE_SHIFTS` | all | The shifts `INCIDENT_RATE` holds in, comma-separated (e.g. `night`); in the others they happen as usual |
 | `ODDITIES` | `on` | `off`: [harmless oddities](#harmless-oddities) don't come about by themselves either |
 | `MAINTENANCE` | `on` | `off`: the operators only [clean and service the machines](#cleaning-and-maintenance) when told to |
 | `VMS_API_KEY` | – | Key the video system sends its [camera warnings](#camera-warnings) with. Without one that API is off |
@@ -79,7 +81,8 @@ The server listens on one port and handles:
 
 - **`/ws`**: the WebSocket that viewers connect to (see [protocol](#protocol)).
 - **Static files** from `dist/client`, compressed with brotli or gzip (each compressed file is cached in memory). Hashed files in `/assets` get `immutable` caching. `index.html` and `/models` are revalidated with ETags, so a new deploy shows up right away.
-- **`/api`**: the VMS's [camera warnings](docs/VMS-API.md), with a key.
+- **`/api`**: for the VMS, with a key ([docs/VMS-API.md](docs/VMS-API.md)): its camera warnings, the line's state as its PLC
+  reports it (stations running, stopped, doors open), and per camera the guard doors in view and a mask of what isn't machine.
 - **`/healthz`**: returns `ok` for load-balancer health checks.
 - On `SIGTERM`/`SIGINT` it closes the viewer sockets (browsers retry and reconnect once it's back) and exits.
 
@@ -132,7 +135,9 @@ The fixed cameras are defined in `src/view/cameras.ts`, in each station's own co
 they stay on their station if the layout changes. You can still orbit and zoom with the mouse.
 The view then becomes a free view until you pick a camera again.
 
-The five station cameras are mounted on the line, so you can see them in the other views. Each
+The five station cameras are mounted on the line, so you can see them in the other views. They stand
+close to their station, about 30 cm above the belt, and look down at the deck at 10–15°, so each picture is mostly
+machine: the movers and their labels along the bottom, the deck, the robots and feeders. Each
 one stands inside the loop on a ball head and a 20 mm aluminium post bolted to the table, and its
 cable runs down the post (`src/view/cameramounts.ts`, model from `tools/blender/camera_mount.py`).
 The mounts are built from the cameras' nominal poses, so a camera body sits where its view is
@@ -434,8 +439,9 @@ near the machines. The repair itself takes the same work on every shift.
 
 ## Enclosure and guard doors
 
-The whole line is enclosed: glazed walls, closed bays round the ends of the loop and a clear roof
-(`src/view/enclosure.ts`). Each of the eight machines has a guard door with two sliding leaves
+The whole line is enclosed: walls of sheet steel up to 60 cm above the tables and glass above, closed bays round the ends of the
+loop and a clear roof (`src/view/enclosure.ts`). The station cameras, which look down at the decks from inside the loop, see steel
+behind the machines rather than the hall beyond and whoever walks past. Each of the eight machines has a guard door with two sliding leaves
 (`src/sim/guards.ts`), numbered in the direction the movers run from the infeed. Every time an
 operator works on the line, one is opened and shut again.
 

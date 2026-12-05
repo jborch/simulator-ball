@@ -9,6 +9,7 @@
 // arrives for a while, the feed is torn down and restarted with a backoff.
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { Browser, Page } from 'puppeteer';
+import type { Chrome } from './chrome';
 import type { CameraObject } from '../sim/protocol';
 
 export const STREAM = { width: 1280, height: 720, fps: 25, bitrateKbps: 4000 } as const;
@@ -31,8 +32,8 @@ export interface CameraStreamsOptions {
   realism: boolean;
   bitrateKbps: number;
   ffmpegPath: string;
-  /** Extra Chrome flags (e.g. to pick a GPU backend). */
-  chromeArgs?: string[];
+  /** The headless Chrome that renders the feeds (shared with the camera masks). */
+  chrome: Chrome;
   /**
    * Receives the boxes of the objects in each feed's view, about 5 times a second (simulator
    * ground truth; see src/view/oracle.ts). Feeds only report objects when this is set.
@@ -47,18 +48,6 @@ const STALL_MS = 20_000;
 const HARMLESS_FFMPEG = /not enough frames to estimate rate/;
 /** A feed that ran this long counts as healthy again, so the next failure restarts it quickly. */
 const HEALTHY_MS = 60_000;
-
-const CHROME_ARGS = [
-  // Keep rendering and timers at full speed although nobody looks at the page.
-  '--disable-background-timer-throttling',
-  '--disable-renderer-backgrounding',
-  '--disable-backgrounding-occluded-windows',
-  // Use the GPU even if Chrome doesn't trust its driver; WebGL in software is far too slow.
-  '--ignore-gpu-blocklist',
-  '--enable-gpu',
-  '--autoplay-policy=no-user-gesture-required',
-  '--mute-audio',
-];
 
 /** `RTSP_CAMERAS`: comma-separated camera ids, or `all`. Throws on an unknown id. */
 export function parseCameraList(value: string | undefined, known: readonly string[]): string[] {
@@ -105,7 +94,6 @@ export function ffmpegArgs(target: string, bitrateKbps: number = STREAM.bitrateK
 }
 
 export class CameraStreams {
-  private browser: Promise<Browser> | null = null;
   private readonly feeds: CameraFeed[];
   stopped = false;
 
@@ -117,46 +105,15 @@ export class CameraStreams {
     for (const feed of this.feeds) feed.start();
   }
 
-  /** Synchronous part of stop(), for process exit: kills the ffmpeg processes. */
-  stopNow(): void {
+  /** Stops the feeds and kills their ffmpeg processes (Chrome is closed by its owner). */
+  stop(): void {
     this.stopped = true;
     for (const feed of this.feeds) feed.stop();
   }
 
-  async stop(): Promise<void> {
-    this.stopped = true;
-    for (const feed of this.feeds) feed.stop();
-    const browser = await this.browser?.catch(() => null);
-    this.browser = null;
-    await browser?.close().catch(() => {});
-  }
-
-  /** The shared headless Chrome, launched on first use and again after it dies. */
+  /** The shared headless Chrome. */
   getBrowser(): Promise<Browser> {
-    if (!this.browser) {
-      const launching = (async () => {
-        const { default: puppeteer } = await import('puppeteer');
-        const browser = await puppeteer.launch({
-          headless: true,
-          args: [...CHROME_ARGS, ...(this.opts.chromeArgs ?? [])],
-          // We stop Chrome ourselves on shutdown (index.ts); Puppeteer still kills it if Node exits.
-          handleSIGINT: false,
-          handleSIGTERM: false,
-          handleSIGHUP: false,
-        });
-        this.opts.log(`cameras: started ${await browser.version()}`);
-        browser.on('disconnected', () => {
-          if (this.browser === launching) this.browser = null;
-          if (!this.stopped) this.opts.log('cameras: browser exited');
-        });
-        return browser;
-      })();
-      this.browser = launching;
-      launching.catch(() => {
-        if (this.browser === launching) this.browser = null;
-      });
-    }
-    return this.browser;
+    return this.opts.chrome.get();
   }
 }
 
