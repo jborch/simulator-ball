@@ -16,12 +16,20 @@ const RAIL = 0.026;
 const TRACK = 0.009;
 const SILL = DECK + 0.055;
 const HEAD = ENCLOSURE_TOP - 0.04;
+/**
+ * The walls and doors are sheet steel up to here, glazed above: the machines' tables and what stands
+ * on them are seen from the aisle over it, and the cameras inside, which look down at the decks, see
+ * steel behind the machines rather than the room beyond (and the legs of whoever walks past).
+ */
+export const PANEL_TOP = DECK + 0.6;
 
 const alu = finish.zinc;
 const dark = finish.graphite;
 const rubber = finish.seal;
 const gasket = finish.seal;
 const panel = finish.powder;
+/** The steel in the walls and doors, seen from inside and out. */
+const sheet = new THREE.MeshStandardMaterial({ color: 0xc9ccc6, roughness: 0.5, metalness: 0, side: THREE.DoubleSide });
 /** The roof is clearer than the walls: the overview looks through it. */
 const roofGlass = clearMaterial({ color: 0xc4d2d0, edge: 0x7f9a96, opacity: [0.045, 0.3], roughness: 0.06, power: 2.4, envMapIntensity: 0.7, specularCap: 0.1 });
 
@@ -40,10 +48,11 @@ function pane(g: THREE.Object3D, a: [number, number], b: [number, number], y0: n
   }
 }
 
-/** A glazed wall without a door: rails at the sill and the head, and the pane between them. */
+/** A wall without a door: rails at the sill, the top of the steel panel and the head; the panel below, glass above. */
 function wall(g: THREE.Object3D, a: [number, number], b: [number, number], sill = SILL): void {
-  for (const y of [sill, HEAD]) profile(g, [a[0], y, a[1]], [b[0], y, b[1]], RAIL);
-  pane(g, a, b, sill + RAIL / 2, HEAD - RAIL / 2);
+  for (const y of [sill, PANEL_TOP, HEAD]) profile(g, [a[0], y, a[1]], [b[0], y, b[1]], RAIL);
+  pane(g, a, b, sill + RAIL / 2, PANEL_TOP - RAIL / 2, sheet);
+  pane(g, a, b, PANEL_TOP + RAIL / 2, HEAD - RAIL / 2);
   if (sill !== SILL) return;
   // A kick strip down to the deck.
   const kick = block(g, (a[0] + b[0]) / 2, DECK + 0.022, (a[1] + b[1]) / 2, Math.hypot(b[0] - a[0], b[1] - a[1]), 0.044, 0.012, dark);
@@ -59,8 +68,14 @@ function post(g: THREE.Object3D, x: number, z: number, foot = DECK): void {
 function leaf(w: number, h: number, sign: number, out: number): THREE.Group {
   const g = new THREE.Group();
   const edge = 0.016;
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - 2 * edge, h - 2 * edge), finish.glass);
-  g.add(glass);
+  // Steel up to the walls' panel line (the leaf's middle is at the middle of the door), glass above.
+  const split = PANEL_TOP - (SILL + HEAD) / 2;
+  const steel = new THREE.Mesh(new THREE.PlaneGeometry(w - 2 * edge, split + h / 2 - edge), sheet);
+  steel.position.y = (split - h / 2 + edge) / 2;
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - 2 * edge, h / 2 - edge - split), finish.glass);
+  glass.position.y = (split + h / 2 - edge) / 2;
+  g.add(steel, glass);
+  block(g, 0, split, 0, w, edge, 0.013, alu).castShadow = false;
   for (const s of [-1, 1]) {
     block(g, (s * (w - edge)) / 2, 0, 0, edge, h, 0.013, alu).castShadow = false;
     block(g, 0, (s * (h - edge)) / 2, 0, w, edge, 0.013, alu).castShadow = false;

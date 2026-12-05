@@ -1,6 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { connectRemote } from './sim/client';
+import type { Frame } from './sim/protocol';
 import { LINE } from './sim/config';
 import { trackLength } from './sim/track';
 import { CaptureFeed, captureParams } from './view/capture';
@@ -8,6 +9,7 @@ import { visibleObjects } from './view/oracle';
 import { CameraFx } from './view/camerafx';
 import { Hud } from './view/hud';
 import { IncidentsView } from './view/incidents';
+import { MaskCollector, MaskRender } from './view/mask';
 import { FrameBuffer } from './view/interp';
 import { LineView } from './view/line';
 import { loadModels } from './view/models';
@@ -72,6 +74,17 @@ const fx = params.get('fx') === '1' ? new CameraFx(stage.renderer, stage.scene, 
 let simT = 0;
 if (fx) stage.renderOverride = () => fx.render(stage.camera, simT);
 
+// `?mask=1` (with capture and fx): renders the camera's mask instead of its picture (see mask.ts) and
+// hands it to the server's page through `window.__cameraMask` once enough frames are in.
+const mask =
+  capture && params.get('mask') === '1'
+    ? { render: new MaskRender(stage.scene, line.group, { background: line.maskRoles().background, transient: [...line.maskRoles().transient, incidents.group, people.group] }), collect: new MaskCollector(1280, 720), frames: Number(params.get('frames') ?? 300), from: 0, seed: null as number | null, done: false }
+    : null;
+if (mask) {
+  if (fx) fx.geometryOnly = true;
+  stage.renderer.toneMapping = THREE.NoToneMapping;
+}
+
 // Object oracle: a capture feed reports the boxes of the objects it sees, 5 times a second, when the
 // server asks for them (RTSP_OBJECTS=1). Taken with the camera's pose at render time.
 let lastObjects = 0;
@@ -117,7 +130,7 @@ function loop() {
   const sample = frames.sample(now);
   if (sample) {
     simT = sample.t;
-    scene.update(sample.b);
+    if (!mask) scene.update(sample.b);
     people.update(sample, dt);
     furniture.update(sample);
     stage.hall.door(doorAt(sample));
@@ -133,14 +146,43 @@ function loop() {
     }
   }
   if (hud.selectedMover === null) ring.visible = false;
-  stage.render();
+  if (mask) {
+    mask.render.apply();
+    try {
+      stage.render();
+      if (sample && !mask.done) collectMask(mask, sample.b, now);
+    } finally {
+      mask.render.restore();
+    }
+  } else stage.render();
   if (capture && !fx) reportObjects(stage.camera);
   feed?.frame();
   if (!capture) requestAnimationFrame(loop);
 }
+/**
+ * Takes the frame just rendered into the mask, while the line runs (so the robots go through their
+ * motions), all with one scene seed (one mounting of the camera): if it changes, the mask starts over.
+ */
+function collectMask(m: NonNullable<typeof mask>, f: Frame, now: number): void {
+  if (f.scene.seed !== m.seed) {
+    m.seed = f.scene.seed;
+    m.collect = new MaskCollector(1280, 720);
+    m.from = 0;
+  }
+  // Give the frame buffer a moment to fill, so the movers are where the line has them.
+  if (!m.from) m.from = now + 2;
+  if (now < m.from || f.machine !== 'Execute') return;
+  m.collect.add(stage.renderer.domElement);
+  if (m.collect.frames < m.frames) return;
+  m.done = true;
+  const png = m.collect.png();
+  if (window.__cameraMask) void window.__cameraMask(png, m.seed);
+  else console.info('[mask] done (open it through the API: GET /api/cameras/<id>/mask.png)');
+}
+
 // A capture feed renders on its own steady clock (each render is one video frame); a screen
 // renders with the display.
-const feed = capture ? new CaptureFeed(stage.renderer.domElement, capture) : null;
+const feed = capture && !mask ? new CaptureFeed(stage.renderer.domElement, capture) : null;
 // A feed whose WebGL context is lost (GPU pressure, a driver reset) would stream black forever:
 // reload the page, which reconnects and resumes streaming.
 if (capture) {

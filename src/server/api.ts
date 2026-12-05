@@ -4,6 +4,9 @@
 //   GET  /api/warnings?after=cursor  those that have changed since (default: all that are kept)
 //   GET  /api/warnings/{id}
 //   POST /api/warnings/{id}/cancel   withdraw one that nobody has accepted yet
+//   GET  /api/line/state             the line, its stations and guard doors, as its PLC reports them
+//   GET  /api/line/events?after=cursor  what of that has changed since (default: all that are kept)
+//   GET  /api/cameras/{id}/mask.png  which parts of the camera's picture are not machine (white)
 // Every request needs the key: `Authorization: Bearer <VMS_API_KEY>`. Without a key set on the server
 // the API is off.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -12,6 +15,7 @@ import { GUARD_DOORS, HMIS } from '../sim/guards';
 import { MAX_CLOSED, type Warning, cancelWarning, places, raiseWarning } from '../sim/warnings';
 import { CAMERAS } from '../view/cameras';
 import type { LineHost } from './host';
+import { type CameraMasks, doorsInView, mounting } from './masks';
 import { parseWarning } from './validate';
 
 const MAX_BODY = 16 << 10;
@@ -22,6 +26,18 @@ export interface ApiOptions {
   /** Tells the ids and cursors of this run from those of an earlier one. Default: a new one. */
   run?: string;
   log?: (msg: string) => void;
+  /** Renders the camera masks; without it, asking for one gets 503. */
+  masks?: CameraMasks;
+  /** Whether the feeds have camera realism on (CAMERA_REALISM), which is part of the mounting. Default: on. */
+  realism?: boolean;
+}
+
+/** A body that isn't JSON. */
+class Binary {
+  constructor(
+    readonly type: string,
+    readonly data: Buffer,
+  ) {}
 }
 
 export interface WarningRecord {
@@ -48,6 +64,8 @@ class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Seconds to wait before asking again (Retry-After). */
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -75,6 +93,7 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
   const run = opts.run ?? `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
   const key = opts.key ? digest(opts.key) : null;
   const log = opts.log ?? (() => {});
+  const realism = opts.realism ?? true;
   const plant = () => host.sim.state.plant;
   const time = (t: number | null) => (t === null ? null : new Date(host.sim.state.epochMs + t * 1000).toISOString());
 
@@ -99,6 +118,12 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
       workSeconds: closed ? Math.round(w.worked * 10) / 10 : null,
     };
   };
+  /** The change number a cursor of this run stands for, if all changes since it are kept (`dropped`..`rev`); else null. */
+  const cursorAt = (cursor: string, dropped: number, rev: number): number | null => {
+    const [, from, n] = /^([^.]+)\.(\d{1,15})$/.exec(cursor) ?? [];
+    if (from !== run) return null;
+    return Number(n) >= dropped && Number(n) <= rev ? Number(n) : null;
+  };
   const find = (id: string): Warning => {
     const { list, closed } = plant().warnings;
     const w = [...list, ...closed].find((x) => `${run}-${x.id}` === id);
@@ -119,10 +144,20 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
         200,
         {
           line: host.sim.cfg.id,
+          mounting: mounting(host.sim.state.scene.seed, realism),
           stations: places(host.sim.cfg).map((p) => ({ id: p.id, name: p.name, door: GUARD_DOORS[p.door].id, machine: GUARD_DOORS[p.door].name, camera: cameras.get(p.id) ?? null })),
-          cameras: CAMERAS.map((c) => ({ id: c.id, title: c.title, station: c.mount.station })),
+          cameras: CAMERAS.map((c) => ({ id: c.id, title: c.title, station: c.mount.station, doors: doorsInView(host.sim.cfg, c), mask: `/api/cameras/${c.id}/mask.png` })),
         },
       ];
+    }
+    const [, maskOf] = /^\/api\/cameras\/([^/]+)\/mask\.png$/.exec(path) ?? [];
+    if (maskOf !== undefined) {
+      only('GET');
+      if (!CAMERAS.some((c) => c.id === maskOf)) throw new ApiError(404, `no camera ${maskOf.slice(0, 80)}: see GET /api/stations`);
+      if (!opts.masks) throw new ApiError(503, 'this server makes no camera masks');
+      const png = opts.masks.peek(maskOf);
+      if (!png) throw new ApiError(503, 'the mask is being made (from a minute of the line running): ask again in a minute', 60);
+      return [200, new Binary('image/png', png)];
     }
     if (path === '/api/warnings') {
       if (method === 'POST') {
@@ -138,11 +173,38 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
       only('GET');
       const { list, closed, rev, dropped } = plant().warnings;
       const after = url.searchParams.get('after') ?? '';
-      const [from, n] = after.split('.');
       // A cursor from before a restart, or so old that changes since aren't all kept, starts over.
-      const valid = from === run && /^\d{1,15}$/.test(n ?? '') && Number(n) >= dropped && Number(n) <= rev;
-      const known = valid ? Number(n) : 0;
+      const at = cursorAt(after, dropped, rev);
+      const valid = at !== null;
+      const known = at ?? 0;
       return [200, { cursor: `${run}.${rev}`, reset: after !== '' && !valid, warnings: [...closed, ...list].filter((w) => w.rev > known).sort((a, b) => a.rev - b.rev).map(record) }];
+    }
+    if (path === '/api/line/state') {
+      only('GET');
+      // What a PLC reports over OPC UA, and nothing else: not why a station stands still.
+      const { line, stations, doors, rev } = host.line;
+      return [
+        200,
+        {
+          line: host.sim.cfg.id,
+          state: line.state,
+          running: line.state === 'Execute',
+          since: time(line.since),
+          stations: stations.map((x) => ({ id: x.id, state: x.state, since: time(x.since), door: GUARD_DOORS[x.door].id })),
+          doors: doors.map((d) => ({ id: d.id, open: d.open, since: time(d.since) })),
+          cursor: `${run}.${rev}`,
+        },
+      ];
+    }
+    if (path === '/api/line/events') {
+      only('GET');
+      const { rev, dropped } = host.line;
+      const after = url.searchParams.get('after') ?? '';
+      // As for the warnings: a cursor from before a restart, or older than the changes kept, starts over.
+      const at = cursorAt(after, dropped, rev);
+      const valid = at !== null;
+      const events = host.line.after(at ?? 0).map(({ n: _n, t, ...e }) => ({ ...e, at: time(t) }));
+      return [200, { cursor: `${run}.${rev}`, reset: after !== '' && !valid, events }];
     }
     const [, id, action] = /^\/api\/warnings\/([^/]+)(?:\/(cancel))?$/.exec(path) ?? [];
     if (!id) throw new ApiError(404, 'not found');
@@ -155,6 +217,7 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
   return async (req, res, url) => {
     let status: number;
     let body: unknown;
+    let retryAfter: number | undefined;
     try {
       if (!key) throw new ApiError(503, 'the API is off: set VMS_API_KEY on the server');
       const given = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
@@ -162,15 +225,21 @@ export function createApi(host: LineHost, opts: ApiOptions = {}): (req: Incoming
       [status, body] = await answer(req, url);
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
-      [status, body] = [err.status, { error: err.message }];
+      [status, body, retryAfter] = [err.status, { error: err.message }, err.retryAfter];
     }
     if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+    if (retryAfter !== undefined) res.setHeader('Retry-After', String(retryAfter));
     // (What is left of a body that wasn't read.)
     if (!req.complete) res.setHeader('Connection', 'close');
     res.statusCode = status;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (body instanceof Binary) {
+      res.setHeader('Content-Type', body.type);
+      res.end(body.data);
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(body));
   };
 }

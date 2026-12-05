@@ -10,7 +10,8 @@ import { Simulation } from '../sim/simulation';
 import { type IncidentChange, type IncidentKind, INCIDENT_TEXT } from '../sim/incidents';
 import { ODDITY_TEXT, type OddityKind } from '../sim/oddities';
 import { GUARD_DOORS } from '../sim/guards';
-import type { SceneState, SimEvent } from '../sim/types';
+import type { SceneState, Shift, SimEvent } from '../sim/types';
+import { LineStateTracker } from './linestate';
 
 export interface HostOptions {
   seed?: number;
@@ -21,6 +22,10 @@ export interface HostOptions {
   scene?: { seed?: number; shift?: SceneState['shiftMode']; lighting?: SceneState['lightingMode'] };
   /** Visible incidents also happen by themselves (INCIDENTS). Default: yes. */
   incidents?: boolean;
+  /** How many times as often as the config says they do (INCIDENT_RATE, > 0). Default: 1. */
+  incidentRate?: number;
+  /** The shifts that rate holds in (INCIDENT_RATE_SHIFTS). Default: all. */
+  incidentRateShifts?: readonly Shift[];
   /** So do harmless oddities (ODDITIES), and the operators clean and service the machines when it is due (MAINTENANCE). Default: yes. */
   oddities?: boolean;
   maintenance?: boolean;
@@ -91,6 +96,8 @@ const RECENT_EVENTS = 200;
 
 export class LineHost {
   readonly sim: Simulation;
+  /** What the PLC would report of the line, its stations and guard doors, followed after every scan (for the VMS API). */
+  readonly line: LineStateTracker;
   private readonly viewers = new Set<Viewer>();
   private readonly opts: Required<Pick<HostOptions, 'stepMs' | 'frameMs'>>;
   private readonly log: (msg: string) => void;
@@ -116,12 +123,16 @@ export class LineHost {
       lighting: options.scene?.lighting ?? 'shift',
       localOffsetMs: -new Date().getTimezoneOffset() * 60_000,
       incidents: options.incidents,
+      incidentRate: options.incidentRate,
+      incidentRateShifts: options.incidentRateShifts,
       oddities: options.oddities,
       maintenance: options.maintenance,
     });
     this.opts = { stepMs: options.stepMs ?? 5, frameMs: options.frameMs ?? 1000 / 30 };
     this.log = options.log ?? (() => {});
     this.logScene();
+    this.line = new LineStateTracker(this.sim.cfg, this.sim.state);
+    this.sim.watch(() => this.line.observe(this.sim.state));
     this.sim.command({ type: 'start' }, 'system');
     if (options.catchai?.enabled) this.setReporting(true);
   }

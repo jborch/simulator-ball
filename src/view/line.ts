@@ -75,6 +75,14 @@ export class LineView {
     });
   }
 
+  /**
+   * For the camera masks (mask.ts): the parts of the line that aren't machine (the enclosure and the
+   * HMIs at its doors), and what comes and goes on the machines (dirt and oddities).
+   */
+  maskRoles(): { background: THREE.Object3D[]; transient: THREE.Object3D[] } {
+    return { background: [this.enclosure.group, ...this.hmis.map((h) => h.group)], transient: [this.oddities.group] };
+  }
+
   /** A flat strip swept along the loop between offsets r0..r1 (across the belt) at height h. */
   private strip(r0: number, r1: number, h: number, n: number): THREE.BufferGeometry {
     const t = this.cfg.track;

@@ -19,17 +19,19 @@ describe('monitoring cameras', () => {
     }
   });
 
-  test('every camera stands inside the loop at about mover height and looks level across the belt', () => {
+  test('every camera stands inside the loop above the movers and looks down across the belt', () => {
     const inner = LINE.track.radius * 2;
     for (const cam of CAMERAS) {
-      const { position, target } = cameraPose(LINE, cam);
-      expect(position.y - BELT_Y, cam.id).toBeGreaterThan(0.05);
-      expect(position.y - BELT_Y, cam.id).toBeLessThan(0.25);
-      // Level, or tilted down a little: the side labels must show above the guide rail.
+      const { position, target, fov } = cameraPose(LINE, cam);
+      expect(position.y - BELT_Y, cam.id).toBeGreaterThan(0.2);
+      expect(position.y - BELT_Y, cam.id).toBeLessThan(0.4);
+      // Tilted down, so the deck fills the picture, but not so far that the movers' side labels
+      // (on the belt, just in front of the camera) drop out of the bottom of it.
       const dir = target.clone().sub(position).normalize();
       const pitch = THREE.MathUtils.radToDeg(Math.asin(dir.y));
-      expect(pitch, cam.id).toBeLessThanOrEqual(0);
-      expect(pitch, cam.id).toBeGreaterThan(-10);
+      expect(pitch, cam.id).toBeLessThan(-5);
+      const belt = THREE.MathUtils.radToDeg(Math.atan2(position.y - BELT_Y, -cam.mount.r));
+      expect(belt, cam.id).toBeLessThan(-pitch + fov / 2 - 2);
       // Inside the loop (the side the labels and DataMatrix face), clear of the opposite belt.
       expect(cam.mount.r, cam.id).toBeLessThan(-0.2);
       expect(-cam.mount.r, cam.id).toBeLessThan(inner - 0.1);

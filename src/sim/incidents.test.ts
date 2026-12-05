@@ -6,7 +6,7 @@ import { standAt } from './guards';
 import { Simulation } from './simulation';
 import { sendTo, steadyConfig } from './testing';
 import { forward, trackLength } from './track';
-import type { SimEvent } from './types';
+import type { Shift, SimEvent } from './types';
 
 function sim(seed = 8): Simulation {
   const s = new Simulation({ seed, cfg: steadyConfig(), epochMs: Date.UTC(2026, 10, 20, 8), shift: 'night' });
@@ -391,6 +391,28 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     expect(new Set(started.map((x) => x.kind)).size).toBeGreaterThan(6);
     expect(run(false)).toEqual([]);
     expect([...steadyConfig().incidents.stations].sort()).toEqual(CAMERAS.map((c) => c.mount.station).sort());
+  });
+
+  test('a rate makes them happen that many times as often, the same way every time for the same seed', () => {
+    const run = (incidentRate?: number, incidentRateShifts?: Shift[]) => {
+      const cfg = steadyConfig((c) => {
+        c.faults.enabled = true;
+        c.incidents.perHour = { gradual: 9, sudden: 9 };
+      });
+      const s = new Simulation({ seed: 5, cfg, shift: 'day', incidentRate, incidentRateShifts });
+      s.command({ type: 'start' });
+      s.advance(600);
+      return s.drainIncidents().flatMap((c) => (c.event === 'start' && c.incident.kind !== 'jam' ? [`${c.t.toFixed(3)} ${c.incident.kind} ${c.incident.station}`] : []));
+    };
+    const often = run(10);
+    const usual = run();
+    expect(often.length).toBeGreaterThan(10);
+    expect(usual.length).toBeLessThan(often.length / 3);
+    expect(run(10)).toEqual(often);
+    // Only in the shifts it is given for: on the day shift, a night-only rate changes nothing.
+    expect(run(10, ['night'])).toEqual(usual);
+    expect(run(10, ['day', 'night'])).toEqual(often);
+    for (const bad of [0, -1, Number.NaN, Infinity]) expect(() => new Simulation({ incidentRate: bad })).toThrow(/rate/);
   });
 
   test('scene commands change the lighting and seed without an event', () => {

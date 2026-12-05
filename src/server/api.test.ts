@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_CLOSED, acceptWarning } from '../sim/warnings';
 import { type WarningRecord, createApi } from './api';
 import { LineHost } from './host';
+import type { CameraMasks } from './masks';
 import { createHttpServer } from './http';
 
 const KEY = 'test-key';
@@ -54,6 +55,34 @@ describe('the VMS API', () => {
     expect(body.stations.find((x) => x.id === 'EM40')).toMatchObject({ door: 'DOOR5', camera: 'housing' });
     expect(body.stations.find((x) => x.id === 'EM31')).toMatchObject({ door: 'DOOR5', camera: null });
     for (const c of body.cameras) expect(body.stations.some((x) => x.id === c.station && x.camera === c.id)).toBe(true);
+  });
+
+  it('gives the cameras’ mounting, the doors each sees and their masks', async () => {
+    const { body } = await call<{ mounting: string; cameras: { id: string; doors: string[]; mask: string }[] }>('GET', '/stations');
+    expect(body.mounting).toMatch(new RegExp(`^${host.sim.state.scene.seed}-r[0-9a-f]{8}$`));
+    expect(body.cameras.find((c) => c.id === 'housing')).toMatchObject({ doors: expect.arrayContaining(['DOOR5']), mask: '/api/cameras/housing/mask.png' });
+    // Without a renderer there are no masks; with one, the PNG comes as it is.
+    expect((await call('GET', '/cameras/housing/mask.png')).status).toBe(503);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const asked: string[] = [];
+    let ready = false;
+    const masks = { peek: (id: string) => (asked.push(id), ready ? png : null) } as unknown as CameraMasks;
+    const withMasks = createHttpServer({ api: createApi(host, { key: KEY, masks }) });
+    await new Promise<void>((resolve) => withMasks.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(withMasks.address() as AddressInfo).port}/api/cameras`;
+    const auth = { authorization: `Bearer ${KEY}` };
+    const making = await fetch(`${url}/housing/mask.png`, { headers: auth });
+    expect(making.status).toBe(503);
+    expect(making.headers.get('retry-after')).toBe('60');
+    ready = true;
+    const res = await fetch(`${url}/housing/mask.png`, { headers: auth });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(png);
+    expect((await fetch(`${url}/nosuch/mask.png`, { headers: auth })).status).toBe(404);
+    expect((await fetch(`${url}/housing/mask.png`)).status).toBe(401);
+    expect(asked).toEqual(['housing', 'housing']);
+    withMasks.close();
   });
 
   it('follows a warning from raised to the operator’s answer', async () => {
@@ -125,6 +154,9 @@ describe('the VMS API', () => {
     await call('POST', '/warnings', { command: 'check', station: 'EM40' });
     expect((await call<Changes>('GET', '/warnings?after=old.7')).body).toMatchObject({ reset: true, cursor: 'run1.1', warnings: [{ id: 'run1-1' }] });
     expect((await call('GET', '/warnings/old-1')).status).toBe(404);
+    // Only a whole cursor of this run counts.
+    for (const bad of ['run1.1.x', 'run1.1x', 'xrun1.1', 'run1.', 'run1']) expect((await call<Changes>('GET', `/warnings?after=${bad}`)).body.reset, bad).toBe(true);
+    expect((await call<Changes>('GET', '/warnings?after=run1.1')).body).toMatchObject({ reset: false, warnings: [] });
   });
 
   it('says what is wrong with a request', async () => {

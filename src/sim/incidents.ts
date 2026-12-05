@@ -122,6 +122,8 @@ export interface IncidentState {
   rng: RngState;
   /** They also happen by themselves, at the rates in the config; seconds of running until the next of each sort. */
   natural: boolean;
+  /** How many times as often as the config says they happen by themselves now (INCIDENT_RATE; see Simulation). */
+  rate: number;
   next: { gradual: number; sudden: number };
   /** How likely each gradual one is near each camera station now (see likely), brought up to date every second. */
   odds: number[];
@@ -147,7 +149,7 @@ export const DRAG_SKEW = 0.14;
 const MAX_LOG = 500;
 
 export function createIncidents(seed: number): IncidentState {
-  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, next: { gradual: -1, sudden: -1 }, odds: [], log: [], stops: 0, averted: 0 };
+  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, rate: 1, next: { gradual: -1, sudden: -1 }, odds: [], log: [], stops: 0, averted: 0 };
 }
 
 function note(p: PlantState, event: IncidentChange['event'], incident: Incident, how?: IncidentChange['how']): void {
@@ -557,7 +559,8 @@ function stepNatural(p: PlantState, cfg: LineConfig, dt: number): void {
     if (st.next[sort] < 0) st.next[sort] = nextFailure(st.rng, 3600 / perHour[sort]);
     let all = 0;
     if (sort === 'gradual') for (const kind of GRADUAL_KINDS) all += weights[kind];
-    st.next[sort] -= sort === 'gradual' ? (dt * pace) / all : dt;
+    // The rate speeds up the count, so a change of rate (at a change of shift) counts at once.
+    st.next[sort] -= (sort === 'gradual' ? (dt * pace) / all : dt) * st.rate;
     if (st.next[sort] > 0) continue;
     st.next[sort] = -1;
     if (sort === 'gradual') {

@@ -65,6 +65,8 @@ export class IncidentsView {
     if (!obj) {
       obj = make();
       obj.userData.track = { cls: inc.kind === 'loosePen' ? 'pen' : 'part', id: `incident-${inc.id}` };
+      // Comes and goes, wherever it lies: never part of a camera mask (mask.ts).
+      obj.userData.maskTransient = true;
       this.items.set(inc.id, obj);
     }
     if (obj.parent !== parent) parent.add(obj);

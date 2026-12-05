@@ -187,6 +187,12 @@ export class CameraFx {
   private readonly saved = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), fov: 0 };
   private readonly size = new THREE.Vector2();
   exposure: Exposure = { gain: 1, flicker: 0.015, blur: 0.3 };
+  /**
+   * Only the mount and the lens: the camera's pose and focal length, and the barrel distortion, but
+   * no colour, noise, vignetting, softness, flicker or blur. For the camera masks (mask.ts), which
+   * must line up with the feed's picture pixel for pixel.
+   */
+  geometryOnly = false;
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -246,6 +252,15 @@ export class CameraFx {
     u.noise.value = m.noise;
     u.frame.value = this.frame++ % 997;
     this.sensor.blurAmount = e.blur;
+    if (this.geometryOnly) {
+      u.gain.value = 1;
+      u.noise.value = 0;
+      u.ca.value = 0;
+      u.vignette.value = 0;
+      u.soft.value = 0;
+      u.wb.value.set(1, 1, 1);
+      this.sensor.blurAmount = 0;
+    }
     this.composer.render();
 
     camera.position.copy(s.position);
