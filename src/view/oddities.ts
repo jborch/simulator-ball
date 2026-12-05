@@ -12,6 +12,7 @@ import { BELT_Y, TABLE, local, mat, v3 } from './build';
 import { type EnclosureView, PANEL_TOP } from './enclosure';
 import { batch, block, finish, round } from './hardware';
 import type { StationView } from './station';
+import { shows } from './views';
 
 const DECK = BELT_Y + TABLE;
 
@@ -202,6 +203,7 @@ export class OdditiesView {
       if (!obj) continue;
       // Comes and goes, wherever it is put: never part of a camera mask (mask.ts).
       obj.userData.maskTransient = true;
+      shows(obj, `oddity:${x.id}`);
       this.items.set(x.id, obj);
     }
     for (const [id, obj] of this.items) {

@@ -219,6 +219,28 @@ export class CameraFx {
     u.wb.value.copy(this.mount.wb);
   }
 
+  /**
+   * Where the feed shows a point of the camera's undistorted picture (fractions from the top left):
+   * the inverse of the barrel distortion in SENSOR's `lens` (which, for each pixel of the feed, looks
+   * up the point it shows).
+   */
+  lensPoint(x: number, y: number): [number, number] {
+    const { k1 } = this.mount;
+    const aspect = this.size.x && this.size.y ? this.size.x / this.size.y : 16 / 9;
+    const corner = 0.25 * (aspect * aspect + 1);
+    const sx = (x - 0.5) * aspect;
+    const sy = y - 0.5;
+    // Solve c·(1 + k|c|²)/(1 + k·corner) = s for c; it converges quickly for these small k.
+    let cx = sx;
+    let cy = sy;
+    for (let i = 0; i < 12; i++) {
+      const f = (1 + k1 * corner) / (1 + k1 * (cx * cx + cy * cy));
+      cx = sx * f;
+      cy = sy * f;
+    }
+    return [cx / aspect + 0.5, cy + 0.5];
+  }
+
   /** Renders one frame through the camera, at sim time `t` (s). */
   /** Called during each render while the camera has the mount's pose (its offset, aim and focal length). */
   onPosed: ((camera: THREE.PerspectiveCamera) => void) | null = null;
@@ -243,7 +265,12 @@ export class CameraFx {
     camera.fov = s.fov * m.fovScale;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    this.onPosed?.(camera);
+    try {
+      this.onPosed?.(camera);
+    } catch (err) {
+      // Whatever measures the view mustn't cost the feed its frame.
+      console.error(`[capture] ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     const e = this.exposure;
     const flicker = 1 + e.flicker * (Math.sin(2 * Math.PI * m.flickerHz * t) + 0.3 * hashSigned(this.seed, this.frame, 99));

@@ -35,8 +35,10 @@
 //   INCIDENT_RATE     how many times as often as usual they do, a number above 0 (default 1; not the oddities)
 //   INCIDENT_RATE_SHIFTS  the shifts INCIDENT_RATE holds in, comma-separated, e.g. `night` (default all)
 //   ODDITIES          off: nor anything that looks odd but is harmless (default on; see src/sim/oddities.ts)
+//   INCIDENTS_APART   on: what comes about by itself keeps apart, one incident or oddity at a time in view of
+//                     each camera, for scoring detectors (default off; see src/sim/apart.ts)
 //   MAINTENANCE       off: the operators don't clean or service the machines on their own (default on; see src/sim/upkeep.ts)
-//   INCIDENT_LOG      append each visible incident's and oddity's start and end to this file (JSON lines)
+//   INCIDENT_LOG      append each visible incident's and oddity's start and end to this file (JSON lines), and where it shows in each camera feed
 //   MEDIAMTX_PATH     MediaMTX binary (default: vendor/mediamtx, fetched on npm install)
 //   FFMPEG_PATH       ffmpeg binary (default: the one from the ffmpeg-static package)
 import { existsSync } from 'node:fs';
@@ -49,6 +51,7 @@ import { LIGHTINGS, type SceneState, type Shift, SHIFTS } from '../sim/types';
 import { createApi } from './api';
 import { Chrome } from './chrome';
 import { CameraMasks } from './masks';
+import { ViewLog } from './views';
 import { CameraStreams, parseCameraList, REALISTIC_BITRATE_KBPS, redact as redactUrl, STREAM } from './cameras';
 import { LineHost } from './host';
 import { createHttpServer, type HttpOptions } from './http';
@@ -98,6 +101,7 @@ if (incidentRateShifts?.some((s) => !(SHIFTS as string[]).includes(s))) {
   throw new Error(`INCIDENT_RATE_SHIFTS must be shifts from ${SHIFTS.join(', ')}, comma-separated, got "${env.INCIDENT_RATE_SHIFTS}"`);
 }
 const oddities = choice('ODDITIES', ['on', 'off']) !== 'off';
+const incidentsApart = choice('INCIDENTS_APART', ['on', 'off']) === 'on';
 const maintenance = choice('MAINTENANCE', ['on', 'off']) !== 'off';
 const incidentLog = env.INCIDENT_LOG ? path.resolve(env.INCIDENT_LOG) : null;
 const host = new LineHost({
@@ -106,13 +110,16 @@ const host = new LineHost({
   incidents,
   incidentRate,
   incidentRateShifts: incidentRateShifts as Shift[] | undefined,
+  incidentsApart,
   oddities,
   maintenance,
   onIncident: incidentLog ? (r) => appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`)) : undefined,
   log,
 });
 if (incidentRate !== 1) log(`visible incidents come about ${incidentRate} times as often as usual (INCIDENT_RATE)${incidentRateShifts ? ` on the ${incidentRateShifts.join(', ')} shift` : ''}${incidents ? '' : ', but INCIDENTS is off'}`);
-if (incidentLog) log(`visible incidents logged to ${incidentLog}`);
+if (incidentsApart) log('visible incidents and oddities keep apart: one at a time in view of each camera (INCIDENTS_APART)');
+if (incidentLog) log(`visible incidents logged to ${incidentLog}, with where they show in the camera feeds`);
+const viewLog = incidentLog ? new ViewLog((r) => void appendFile(incidentLog, JSON.stringify(r) + '\n').catch((err) => log(`INCIDENT_LOG: ${err.message}`))) : null;
 
 // The headless Chrome that renders the camera streams and the camera masks; the browser loads the
 // app from this server, over loopback unless bound to one interface.
@@ -178,6 +185,8 @@ async function startCameraStreams(): Promise<void> {
     chrome,
     // Ground-truth object boxes per camera, relayed to viewers (RTSP_OBJECTS=1; for VMS demos).
     onObjects: env.RTSP_OBJECTS === '1' ? (camera, time, objects) => host.relayObjects(camera, time, objects) : undefined,
+    // Where each incident shows in each feed, for the incident log.
+    onViews: viewLog ? (camera, time, views) => viewLog.report(camera, time, views) : undefined,
     log,
   });
   cameras.start();

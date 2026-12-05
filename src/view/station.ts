@@ -54,6 +54,7 @@ export class StationView {
         robots.some((r) => r.source === 'dial') ? -1 : 1,
       );
       this.robot.tag(def.id);
+      this.robot.wearIds(def.robots!.map((r) => r.id));
       this.group.add(this.robot.group);
       lightAt = { a: reach.aMin - 0.01, r: beamR, y: RAIL_Y + 0.02 };
     }
@@ -268,7 +269,7 @@ export class StationView {
       wearOf(fa, 'trayStack', 'destacker'),
     );
     const debris = this.def.group === 'EM14' ? wearOf(fa, 'debris', this.def.id) : 0;
-    if (debris > 0 || this.debris) (this.debris ??= new Debris(this.group, this.debrisSpots())).update(debris);
+    if (debris > 0 || this.debris) (this.debris ??= new Debris(this.group, this.debrisSpots(), `debris:${this.def.id}`)).update(debris);
     this.bin?.setCount(fa.counters.bins[this.def.bin!] ?? 0);
     this.scrap.setCount(f.scrap);
 

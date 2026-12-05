@@ -10,6 +10,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { Browser, Page } from 'puppeteer';
 import type { Chrome } from './chrome';
+import type { ViewReport } from './views';
 import type { CameraObject } from '../sim/protocol';
 
 export const STREAM = { width: 1280, height: 720, fps: 25, bitrateKbps: 4000 } as const;
@@ -39,6 +40,11 @@ export interface CameraStreamsOptions {
    * ground truth; see src/view/oracle.ts). Feeds only report objects when this is set.
    */
   onObjects?: (camera: string, time: string, objects: CameraObject[]) => void;
+  /**
+   * Receives where each visible incident and oddity shows in each feed, every couple of seconds
+   * (simulator ground truth for the incident log; see src/view/views.ts and views.ts).
+   */
+  onViews?: (camera: string, time: string, views: ViewReport[]) => void;
   log: (msg: string) => void;
 }
 
@@ -210,6 +216,14 @@ class CameraFeed {
           if (run !== this.run) return;
           const m = JSON.parse(json) as { time: string; objects: CameraObject[] };
           onObjects(this.id, m.time, m.objects);
+        });
+      }
+      if (opts.onViews) {
+        const onViews = opts.onViews;
+        await page.exposeFunction('__cameraViews', (json: string) => {
+          if (run !== this.run) return;
+          const m = JSON.parse(json) as { time: string; views: ViewReport[] };
+          onViews(this.id, m.time, m.views);
         });
       }
       await page.exposeFunction('__cameraChunk', async (base64: string) => {

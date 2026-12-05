@@ -6,6 +6,7 @@
 // put a hand on the glass, always as they shut a guard door they have worked at. Someone who works there later
 // takes it along, or it goes at the next cleaning or service. Now and then a batch of housings
 // comes in a slightly different shade, and goes through the whole line like any other.
+import { RETRY, busyCameras, cameraOf } from './apart';
 import type { LineConfig } from './config';
 import { nextFailure } from './devices';
 import { type Leaf, guardAt, zones } from './guards';
@@ -53,7 +54,10 @@ export interface OddityChange {
 export interface OddityState {
   list: Oddity[];
   nextId: number;
-  /** They also come about by themselves; seconds of running until the next odd batch of housings. */
+  /**
+   * They also come about by themselves; seconds of running until the next odd batch of housings. (Kept
+   * apart from the visible incidents and each other with them, PlantState.incidents.apart.)
+   */
   natural: boolean;
   nextLot: number;
   /** Own random stream. */
@@ -161,7 +165,9 @@ export function leaveDoor(p: PlantState, cfg: LineConfig, door: number, leaf: Le
   if (!st.natural || !cfg.faults.enabled || work === 'check') return;
   for (const kind of ['tool', 'cloth', 'tape', 'smudge'] as const) {
     if (!chance(leave[kind][work] ?? 0)) continue;
-    const here = places(p, cfg, kind).filter((x) => x.door === door && x.leaf === leaf);
+    // Kept apart, nothing is left in view of a camera that sees something already.
+    const busy = p.incidents.apart ? busyCameras(p, cfg) : null;
+    const here = places(p, cfg, kind).filter((x) => x.door === door && x.leaf === leaf && !busy?.has(cameraOf(cfg, x.station)));
     if (here.length) start(p, cfg, kind, here[Math.floor(random(st.rng) * here.length)]);
   }
 }
@@ -174,15 +180,20 @@ export function oddHousing(p: PlantState): boolean {
   return true;
 }
 
-/** Odd batches come now and then, and are over when the last of the housings has been collected (or rejected). */
+/**
+ * Odd batches come now and then, and are over when the last of the housings has been collected (or
+ * rejected). Kept apart, one waits while the camera at the feeder sees something else, trying again
+ * every RETRY s; one due while the last batch is still about doesn't come, as usual.
+ */
 export function stepOddities(p: PlantState, cfg: LineConfig, dt: number): void {
   const st = p.oddities;
   if (st.natural && cfg.faults.enabled && p.feedersOn) {
     if (st.nextLot < 0) st.nextLot = nextFailure(st.rng, 3600 * cfg.oddities.lotEvery);
     st.nextLot -= dt;
     if (st.nextLot <= 0) {
-      st.nextLot = -1;
-      injectOddity(p, cfg, 'lot');
+      const wait = p.incidents.apart && !st.list.some((x) => x.kind === 'lot') && busyCameras(p, cfg).has(cameraOf(cfg, cfg.dial.station));
+      st.nextLot = wait ? RETRY : -1;
+      if (!wait) injectOddity(p, cfg, 'lot');
     }
   }
   const lot = st.list.find((x) => x.kind === 'lot');

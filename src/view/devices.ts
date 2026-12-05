@@ -12,6 +12,7 @@ import { ODD_TINT, showShade } from './finishes';
 import { AssemblyView, HeldView, housingPart } from './movers';
 import { LooseHose, OilLeak } from './wear';
 import { BOWL, RAMP_R, dischargeAt, floorProfile, housingBowlLayout, laneAt, measureHousing } from './bowl';
+import { shows } from './views';
 
 /** Ring light diffuser brightness: always on (as most are), and flashed while exposing. */
 export const RING_IDLE = 1.1;
@@ -70,6 +71,8 @@ class ArmView {
   /** Jaws and the part they hold, which hang askew when the gripper works loose. */
   private readonly grip = new THREE.Group();
   private hose: LooseHose | null = null;
+  /** The robot's id in the line's config, which its wear (incidents) goes by. */
+  wearId = '';
 
   constructor(
     rMin: number,
@@ -206,10 +209,16 @@ class ArmView {
     this.column.userData.track = { cls: 'robot', id };
   }
 
+  /** Its id in the line's config: what shows its wear is tagged with it (views.ts). */
+  setWearId(id: string): void {
+    this.wearId = id;
+    shows(this.grip, `looseGripper:${id}`);
+  }
+
   /** `wear`: how far a loose hose and a loose gripper have developed on this arm. */
   update(r: RobotFrame, wear: RobotWear, t: number): void {
     this.grip.rotation.set(wear.gripper * 0.07, 0, wear.gripper * 0.2);
-    if (wear.hose > 0 || this.hose) (this.hose ??= new LooseHose(this.carriage)).update(wear.hose, this.glandY, r.z + 0.1, t);
+    if (wear.hose > 0 || this.hose) (this.hose ??= new LooseHose(this.carriage, `looseHose:${this.wearId}`)).update(wear.hose, this.glandY, r.z + 0.1, t);
     this.arm.position.x = r.a;
     this.carriage.position.z = -r.r;
     this.column.position.y = r.z;
@@ -377,10 +386,15 @@ export class RobotView {
     this.arms.forEach((a, i) => a.tag(this.arms.length > 1 ? `${station}-${i + 1}` : station));
   }
 
+  /** The robots' ids in the line's config, in order, which their wear goes by. */
+  wearIds(ids: string[]): void {
+    this.arms.forEach((a, i) => ids[i] && a.setWearId(ids[i]));
+  }
+
   update(robots: RobotFrame[], laser: boolean, wear: RobotWear[] = [], t = 0): void {
     robots.forEach((r, i) => this.arms[i]?.update(r, wear[i] ?? SOUND, t));
     wear.forEach(({ oil }, i) => {
-      if (oil > 0 || this.oil[i]) (this.oil[i] ??= new OilLeak(this.group, this.legs[i])).update(oil);
+      if (oil > 0 || this.oil[i]) (this.oil[i] ??= new OilLeak(this.group, this.legs[i], `oilLeak:${this.arms[i]?.wearId}`)).update(oil);
     });
     if (this.laser) this.laser.visible = laser;
   }
@@ -741,9 +755,11 @@ export class FeederView {
       o.visible = false;
       o.userData.product = true;
       this.pool.push(o);
+      shows(o, `crookedPart:${id}`);
       this.group.add(o);
     }
     this.astray = new THREE.Group();
+    shows(this.astray, `crookedPart:${id}`);
     const loose = make();
     loose.position.y = -partLen / 2;
     this.astray.add(loose);
@@ -1122,6 +1138,7 @@ export class TrayView {
       const empty = models.tray.clone(true);
       empty.position.copy(local(tl.destack, y + 0.03 + k * 0.012, t.r));
       this.empties.push(empty);
+      shows(empty, 'trayStack:destacker');
       this.group.add(empty);
     }
     const ds = label('Destacker', 'label feeder');

@@ -3,6 +3,8 @@ import { parseToHost } from '../server/validate';
 import { CAMERAS } from '../view/cameras';
 import { GRADUAL_KINDS, type GradualKind, INCIDENT_KINDS, type IncidentChange, type IncidentKind, PEN_LENGTH, doorAt } from './incidents';
 import { standAt } from './guards';
+import { cameraOf } from './apart';
+import { LINE } from './config';
 import { Simulation } from './simulation';
 import { sendTo, steadyConfig } from './testing';
 import { forward, trackLength } from './track';
@@ -413,6 +415,59 @@ describe('visible incidents', { timeout: 60_000 }, () => {
     expect(run(10, ['night'])).toEqual(usual);
     expect(run(10, ['day', 'night'])).toEqual(often);
     for (const bad of [0, -1, Number.NaN, Infinity]) expect(() => new Simulation({ incidentRate: bad })).toThrow(/rate/);
+  });
+
+  test('kept apart, what comes about by itself is one at a time in view of each camera; what is injected is not held back', { timeout: 120_000 }, () => {
+    const run = (incidentsApart: boolean) => {
+      const cfg = steadyConfig((c) => {
+        c.faults.enabled = true;
+        c.incidents.perHour = { gradual: 30, sudden: 30 };
+        c.oddities.leave = { tool: { repair: 1, service: 1 }, cloth: { clean: 1 }, tape: { repair: 0.5, service: 0.5 }, smudge: { repair: 0.5, other: 0.5, service: 0.5 } };
+        c.oddities.lotEvery = 0.1;
+      });
+      const s = new Simulation({ seed: 3, cfg, shift: 'day', epochMs: Date.UTC(2026, 10, 20, 8), incidentRate: 3, incidentsApart });
+      s.command({ type: 'start' });
+      type Entry = { t: number; event: string; id: string; kind: string; station: string };
+      const log: Entry[] = [];
+      for (let t = 0; t < 900; t += 10) {
+        s.advance(10);
+        for (const c of s.drainIncidents()) if (c.incident.kind !== 'jam') log.push({ t: c.t, event: c.event, id: `i${c.incident.id}`, kind: c.incident.kind, station: c.incident.station });
+        for (const c of s.drainOddities()) log.push({ t: c.t, event: c.event, id: `o${c.oddity.id}`, kind: c.oddity.kind, station: c.oddity.station });
+      }
+      // Replayed in time order (at the same moment, what ends before what starts): what else is about at that camera as each starts.
+      log.sort((a, b) => a.t - b.t || Number(b.event === 'end') - Number(a.event === 'end'));
+      const about = new Map<string, Entry>();
+      let together = 0;
+      for (const x of log) {
+        if (x.event === 'end') about.delete(x.id);
+        if (x.event !== 'start') continue;
+        const cam = cameraOf(cfg, x.station);
+        // A pen that falls out of its mover onto the belt is one with it.
+        const others = [...about.values()].filter((y) => cameraOf(cfg, y.station) === cam && !(x.kind === 'loosePen' && y.kind === 'emptyMover' && y.t === x.t));
+        if (others.length) together++;
+        about.set(x.id, x);
+      }
+      const started = (prefix: string) => log.filter((x) => x.event === 'start' && x.id.startsWith(prefix)).length;
+      return { together, incidents: started('i'), oddities: started('o'), log: log.map((x) => `${x.t.toFixed(3)} ${x.event} ${x.id} ${x.kind} ${x.station}`) };
+    };
+    const apart = run(true);
+    expect(apart.together).toBe(0);
+    expect(apart.incidents).toBeGreaterThan(5);
+    expect(apart.oddities).toBeGreaterThan(2);
+    // Without it they come together now and then; with it, the same way every time.
+    expect(run(false).together).toBeGreaterThan(0);
+    expect(run(true).log).toEqual(apart.log);
+    // A station off camera counts with the camera nearest to it.
+    expect(['EM11', 'EM14A', 'EM14C', 'EM14D', 'EM40', 'EM60'].map((d) => cameraOf(LINE, d))).toEqual(['EM11', 'EM14B', 'EM14B', 'EM14B', 'EM40', 'EM60']);
+
+    // By hand, anything can be put anywhere.
+    const s = new Simulation({ seed: 8, cfg: steadyConfig(), shift: 'night', incidentsApart: true });
+    s.command({ type: 'start' });
+    s.advance(90);
+    expect(s.command({ type: 'incident', kind: 'oilLeak', station: 'EM40' })).toBe(true);
+    expect(s.command({ type: 'incident', kind: 'tiltedPen', station: 'EM40' })).toBe(true);
+    expect(s.command({ type: 'oddity', kind: 'tool', station: 'EM40' })).toBe(true);
+    expect([...list(s), ...s.state.plant.oddities.list].map((x) => x.station)).toEqual(['EM40', 'EM40', 'EM40']);
   });
 
   test('scene commands change the lighting and seed without an event', () => {

@@ -8,6 +8,7 @@ import type { Models } from './models';
 import { hash01 } from './scene';
 import { carrierWear, dataMatrixTexture, numberTexture } from './textures';
 import { showShade, varyMoulding } from './finishes';
+import { shows } from './views';
 
 /**
  * A housing, origin at its base (as fed and as picked). Call `showLabel` to show the label EM31
@@ -235,6 +236,7 @@ export class MoverView {
     this.root.name = `mover-${id}`;
     this.root.userData.moverId = id;
     this.root.userData.track = { cls: 'mover', id: `mover-${id}` };
+    shows(this.root, `mover:${id}`);
 
     const mover = carrierTemplate(models).clone(true);
     // Laminated ID plates, printed at their own aspect so the digits keep their shape.

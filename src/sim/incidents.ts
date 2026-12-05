@@ -13,6 +13,7 @@
 // None of it raises an alarm or an MES event of its own. The host logs when each one starts, how it
 // develops, what it stops and how it ends: the ground truth to score a detector against.
 import { raise } from './alarms';
+import { RETRY, busyCameras, cameraOf } from './apart';
 import type { LineConfig, PartType } from './config';
 import { nextFailure } from './devices';
 import { type Leaf, guardAt, zones } from './guards';
@@ -124,6 +125,11 @@ export interface IncidentState {
   natural: boolean;
   /** How many times as often as the config says they happen by themselves now (INCIDENT_RATE; see Simulation). */
   rate: number;
+  /**
+   * They and the oddities keep apart, one at a time in view of each camera (INCIDENTS_APART; see apart.ts):
+   * what would come about by itself where a camera already sees something goes elsewhere, or waits.
+   */
+  apart: boolean;
   next: { gradual: number; sudden: number };
   /** How likely each gradual one is near each camera station now (see likely), brought up to date every second. */
   odds: number[];
@@ -149,7 +155,7 @@ export const DRAG_SKEW = 0.14;
 const MAX_LOG = 500;
 
 export function createIncidents(seed: number): IncidentState {
-  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, rate: 1, next: { gradual: -1, sudden: -1 }, odds: [], log: [], stops: 0, averted: 0 };
+  return { list: [], nextId: 1, rng: { seed: (seed ^ 0x5eed1) | 0 }, natural: true, rate: 1, apart: false, next: { gradual: -1, sudden: -1 }, odds: [], log: [], stops: 0, averted: 0 };
 }
 
 function note(p: PlantState, event: IncidentChange['event'], incident: Incident, how?: IncidentChange['how']): void {
@@ -281,11 +287,16 @@ const pickOne = <T>(rng: RngState, list: T[]): T => list[Math.floor(random(rng) 
  * `seconds`: how long a gradual one takes to develop in full (it stops something a little before).
  */
 export function injectIncident(p: PlantState, cfg: LineConfig, kind: IncidentKind, station?: string, seconds?: number): Incident | null {
+  return inject(p, cfg, kind, station, seconds);
+}
+
+/** `ok`: whether a gradual one may start near a station (see apart.ts); it goes to the nearest such place. */
+function inject(p: PlantState, cfg: LineConfig, kind: IncidentKind, station?: string, seconds?: number, ok: (station: string) => boolean = () => true): Incident | null {
   const st = p.incidents;
   const rng = st.rng;
   const def = station ? cfg.stations.find((d) => d.id === station) : pickOne(rng, cfg.stations);
   if (!def) return null;
-  const inc = isGradual(kind) ? gradual(p, cfg, kind, def, seconds) : sudden(p, cfg, kind, def);
+  const inc = isGradual(kind) ? gradual(p, cfg, kind, def, seconds, ok) : sudden(p, cfg, kind, def);
   if (!inc) return null;
   st.list.push(inc);
   note(p, 'start', inc);
@@ -309,7 +320,7 @@ function base(p: PlantState, cfg: LineConfig, kind: IncidentKind, station: strin
   return { id: p.incidents.nextId++, kind, t: p.t, station, k: 1, growth: 0, breaks: 1, work: uniform(p.incidents.rng, ...work), angle: 0 };
 }
 
-function gradual(p: PlantState, cfg: LineConfig, kind: GradualKind, def: LineConfig['stations'][number], seconds?: number): Incident | null {
+function gradual(p: PlantState, cfg: LineConfig, kind: GradualKind, def: LineConfig['stations'][number], seconds: number | undefined, ok: (station: string) => boolean): Incident | null {
   const { rng, list } = p.incidents;
   const L = trackLength(cfg.track);
   const start = (station: string): Incident => ({
@@ -322,16 +333,16 @@ function gradual(p: PlantState, cfg: LineConfig, kind: GradualKind, def: LineCon
   /** The station nearest to something that is on the move. */
   const nearest = (at: number) => cfg.stations.reduce((a, b) => (apart(b.s, at) < apart(a.s, at) ? b : a)).id;
   const apart = (a: number, b: number) => Math.min(forward(a, b, L), forward(b, a, L));
-  if (kind === 'beltSplice') return list.some((x) => x.kind === kind) ? null : { ...start(nearest(p.splice)), target: 'belt' };
+  if (kind === 'beltSplice') return list.some((x) => x.kind === kind) || !ok(nearest(p.splice)) ? null : { ...start(nearest(p.splice)), target: 'belt' };
   if (kind === 'dragging') {
-    const free = p.movers.filter((m) => !list.some((x) => x.moverId === m.id));
+    const free = p.movers.filter((m) => !list.some((x) => x.moverId === m.id) && ok(nearest(m.s)));
     if (!free.length) return null;
     const m = free.reduce((a, b) => (forward(b.s, def.s, L) < forward(a.s, def.s, L) ? b : a));
     return { ...start(nearest(m.s)), moverId: m.id };
   }
   // The nearest to the station that nothing is wrong with yet.
   const away = (x: { station: string }) => apart(cfg.stations.find((d) => d.id === x.station)!.s, def.s);
-  const free = targets(cfg, kind).filter((x) => !list.some((y) => y.target === x.id));
+  const free = targets(cfg, kind).filter((x) => !list.some((y) => y.target === x.id) && ok(x.station));
   if (!free.length) return null;
   const least = Math.min(...free.map(away));
   const at = pickOne(rng, free.filter((x) => away(x) < least + 1e-6));
@@ -546,7 +557,19 @@ function weighted(rng: RngState, weights: number[]): number {
   return Math.max(0, weights.findIndex((w) => (left -= w) <= 0));
 }
 
-/** Lets them happen by themselves now and then, somewhere a camera sees it: the gradual ones sooner where a machine is dirty or worn. */
+/** Picks an index by weight, never one of weight 0 (there must be one above 0). */
+function weightedSome(rng: RngState, weights: number[]): number {
+  let i = weighted(rng, weights);
+  // (Only by rounding, at the very end.)
+  while (weights[i] <= 0 && i > 0) i--;
+  return weights[i] > 0 ? i : weights.findIndex((w) => w > 0);
+}
+
+/**
+ * Lets them happen by themselves now and then, somewhere a camera sees it: the gradual ones sooner where
+ * a machine is dirty or worn. Kept apart (apart.ts), one goes to a camera that sees nothing yet; if
+ * there is none, or nothing fits there now, it tries again after RETRY s of running.
+ */
 function stepNatural(p: PlantState, cfg: LineConfig, dt: number): void {
   const st = p.incidents;
   if (!st.natural || !cfg.faults.enabled) return;
@@ -563,13 +586,34 @@ function stepNatural(p: PlantState, cfg: LineConfig, dt: number): void {
     st.next[sort] -= (sort === 'gradual' ? (dt * pace) / all : dt) * st.rate;
     if (st.next[sort] > 0) continue;
     st.next[sort] = -1;
+    if (!st.apart) {
+      if (sort === 'gradual') {
+        const i = weighted(st.rng, st.odds);
+        injectIncident(p, cfg, GRADUAL_KINDS[Math.floor(i / stations.length)], stations[i % stations.length]);
+      } else {
+        const kinds = Object.keys(weights) as IncidentKind[];
+        injectIncident(p, cfg, kinds[weighted(st.rng, Object.values(weights))], pickOne(st.rng, stations));
+      }
+      continue;
+    }
+    const busy = busyCameras(p, cfg);
+    const ok = (station: string) => !busy.has(cameraOf(cfg, station));
+    let started: Incident | null = null;
     if (sort === 'gradual') {
-      const i = weighted(st.rng, st.odds);
-      injectIncident(p, cfg, GRADUAL_KINDS[Math.floor(i / stations.length)], stations[i % stations.length]);
+      const odds = st.odds.map((w, i) => (ok(stations[i % stations.length]) ? w : 0));
+      if (odds.some((w) => w > 0)) {
+        const i = weightedSome(st.rng, odds);
+        started = inject(p, cfg, GRADUAL_KINDS[Math.floor(i / stations.length)], stations[i % stations.length], undefined, ok);
+      }
     } else {
       const kinds = Object.keys(weights) as IncidentKind[];
-      injectIncident(p, cfg, kinds[weighted(st.rng, Object.values(weights))], pickOne(st.rng, stations));
+      const kind = kinds[weighted(st.rng, Object.values(weights))];
+      // (A stuck mover isn't one a camera has to tell apart: it may stick anywhere.)
+      const free = kind === 'jam' ? [...stations] : stations.filter(ok);
+      if (free.length) started = inject(p, cfg, kind, pickOne(st.rng, free));
     }
+    // Counted down as above: RETRY s of running at the present pace.
+    if (!started) st.next[sort] = RETRY * st.rate * (sort === 'gradual' ? Math.max(pace / all, 1e-6) : 1);
   }
 }
 
